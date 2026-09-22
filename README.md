@@ -33,6 +33,8 @@ uv run ruff check .
 The normal test suite makes no network requests. Run the opt-in public-archive
 smoke test with
 `LIVE_OPENAQ_TESTS=1 uv run pytest --no-cov tests/test_live_archive.py`.
+Run the bounded live API workflow with
+`LIVE_OPENAQ_API_TESTS=1 OPENAQ_API_KEY=... uv run pytest --no-cov tests/test_live_api.py`.
 
 Run the local stdio server:
 
