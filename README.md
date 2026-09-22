@@ -1,0 +1,62 @@
+# OpenAQ MCP
+
+A proof-of-concept MCP server for responsible access to OpenAQ data. It wraps the
+official OpenAQ Python SDK, makes every measurement query bounded, caches API
+responses, and routes eligible historical raw-data requests to the OpenAQ public
+S3 archive.
+
+## Tools
+
+- `find_locations`: discover monitoring locations and sensors.
+- `get_latest`: retrieve the latest values for one location.
+- `get_measurements`: retrieve a bounded raw, hourly, or daily series.
+
+The server never exposes an arbitrary API request tool. Read
+[`docs/responsible-use.md`](docs/responsible-use.md) for its operating rules.
+
+## Development
+
+Python 3.11 or newer is required.
+
+```console
+uv sync --extra dev
+cp .env.example .env
+uv run pytest
+uv run ruff check .
+```
+
+The normal test suite makes no network requests. Run the opt-in public-archive
+smoke test with `LIVE_OPENAQ_TESTS=1 uv run pytest tests/test_live_archive.py`.
+
+Run the local stdio server:
+
+```console
+OPENAQ_API_KEY=... uv run openaq-mcp
+```
+
+Example MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "openaq": {
+      "command": "uv",
+      "args": ["--directory", "/path/to/openaq-mcp", "run", "openaq-mcp"],
+      "env": { "OPENAQ_API_KEY": "..." }
+    }
+  }
+}
+```
+
+## Scope
+
+The POC supports one location and sensor per measurement query. Raw queries up
+to 31 days use the API. Longer raw queries that end at least seven days ago use
+the public archive, up to one year and 100 MiB. Hourly and daily queries use
+OpenAQ's precomputed API resources.
+
+## Data attribution
+
+OpenAQ aggregates data from many upstream providers. Tool responses preserve
+the location's provider and license metadata. Users remain responsible for the
+applicable OpenAQ and upstream-provider terms.
