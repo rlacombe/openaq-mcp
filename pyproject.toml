@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openaq-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "A guarded MCP server for responsible access to OpenAQ data"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -32,7 +32,7 @@ openaq-mcp = "openaq_mcp.server:main"
 packages = ["src/openaq_mcp"]
 
 [tool.pytest.ini_options]
-addopts = "-q"
+addopts = "-q --cov=openaq_mcp --cov-report=term-missing --cov-fail-under=75"
 testpaths = ["tests"]
 
 [tool.ruff]

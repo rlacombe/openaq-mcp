@@ -12,8 +12,10 @@ from .service import OpenAQService, error_response
 
 INSTRUCTIONS = (
     "Discover locations before requesting measurements. Every measurement request must include "
-    "one location, one sensor, timezone-aware start and end timestamps, and an explicit raw, hour, "
-    "or day resolution. Start small, reuse cached results, preserve attribution, and narrow "
+    "one location, one sensor, timezone-aware start and end timestamps, and an explicit "
+    "resolution. "
+    "Inspect sensor coverage before large queries. Start small, reuse cached results, preserve "
+    "attribution, and narrow "
     "rejected queries instead of repeating them. The server chooses the API or public archive "
     "the requested scientific resolution."
 )
@@ -108,10 +110,29 @@ def create_server() -> Any:
         return await _call("get_latest", location_id=location_id)
 
     @server.tool(
+        name="inspect_sensor",
+        description=(
+            "Inspect one sensor's parameter, reporting period, time coverage, completeness, "
+            "summary "
+            "statistics, and location provenance before downloading measurements."
+        ),
+        annotations=ToolAnnotations(
+            title="Inspect OpenAQ sensor coverage",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def inspect_sensor(location_id: int, sensor_id: int) -> dict[str, Any]:
+        return await _call("inspect_sensor", location_id=location_id, sensor_id=sensor_id)
+
+    @server.tool(
         name="get_measurements",
         description=(
             "Get a bounded series for one location and sensor. Always provide timezone-aware start "
-            "and end timestamps and choose raw, hour, or day explicitly. Results are capped at "
+            "and end timestamps and choose raw, hour, day, month, or year explicitly. Results are "
+            "capped at "
             "500 "
             "records; narrow rejected or truncated queries. Historical raw data may come from the "
             "OpenAQ public archive."
@@ -140,6 +161,116 @@ def create_server() -> Any:
             datetime_to=datetime_to,
             resolution=resolution,
             max_results=max_results,
+        )
+
+    @server.tool(
+        name="summarize_measurements",
+        description=(
+            "Compute a bounded OpenAQ server-side profile for one sensor, grouped by hour of day, "
+            "day of week, or month of year. Use inspect_sensor first and keep the interval within "
+            "366 days."
+        ),
+        annotations=ToolAnnotations(
+            title="Summarize OpenAQ measurements",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def summarize_measurements(
+        location_id: int,
+        sensor_id: int,
+        datetime_from: str,
+        datetime_to: str,
+        group_by: str,
+    ) -> dict[str, Any]:
+        return await _call(
+            "summarize_measurements",
+            location_id=location_id,
+            sensor_id=sensor_id,
+            datetime_from=datetime_from,
+            datetime_to=datetime_to,
+            group_by=group_by,
+        )
+
+    @server.tool(
+        name="resolve_parameter",
+        description=(
+            "Resolve a pollutant or meteorological name such as PM2.5 or nitrogen dioxide to "
+            "OpenAQ parameter IDs and units. Use this before filtered discovery."
+        ),
+        annotations=ToolAnnotations(
+            title="Resolve OpenAQ parameter",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def resolve_parameter(
+        query: str,
+        parameter_type: str | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        return await _call(
+            "resolve_parameter",
+            query=query,
+            parameter_type=parameter_type,
+            limit=limit,
+        )
+
+    @server.tool(
+        name="compare_locations",
+        description=(
+            "Compare 2 to 5 known monitoring locations for one parameter using monitor type, "
+            "provider, instrument, license, sensor coverage, and summary metadata."
+        ),
+        annotations=ToolAnnotations(
+            title="Compare OpenAQ locations",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def compare_locations(
+        location_ids: list[int],
+        parameter_id: int,
+        minimum_coverage: float | None = None,
+    ) -> dict[str, Any]:
+        return await _call(
+            "compare_locations",
+            location_ids=location_ids,
+            parameter_id=parameter_id,
+            minimum_coverage=minimum_coverage,
+        )
+
+    @server.tool(
+        name="summarize_available_data",
+        description=(
+            "Summarize where a parameter is available. Without iso, return matching countries. "
+            "With a two-letter iso code, return bounded location, provider, and instrument "
+            "coverage."
+        ),
+        annotations=ToolAnnotations(
+            title="Summarize OpenAQ data availability",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def summarize_available_data(
+        parameter_id: int,
+        iso: str | None = None,
+        monitor: bool | None = None,
+    ) -> dict[str, Any]:
+        return await _call(
+            "summarize_available_data",
+            parameter_id=parameter_id,
+            iso=iso,
+            monitor=monitor,
         )
 
     return server

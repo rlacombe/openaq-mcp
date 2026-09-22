@@ -5,12 +5,16 @@ from typing import Any
 from .archive import ArchiveClient
 from .openaq_adapter import OpenAQAdapter
 from .policy import (
+    MAX_COMPARISON_LOCATIONS,
+    MAX_COVERAGE_COUNTRIES,
     MAX_INLINE_RESULTS,
     MAX_LOCATION_RESULTS,
     Backend,
     PolicyError,
     Resolution,
+    SummaryGroup,
     plan_measurement_query,
+    validate_summary_query,
 )
 
 
@@ -44,6 +48,18 @@ def _rate_limit(payload: dict[str, Any]) -> dict[str, Any]:
         "used": headers.get("xRatelimitUsed"),
         "resetSeconds": headers.get("xRatelimitReset"),
     }
+
+
+def _normalize_name(value: str) -> str:
+    return "".join(character for character in value.casefold() if character.isalnum())
+
+
+def _coverage_percent(sensor: dict[str, Any]) -> float | None:
+    coverage = sensor.get("coverage") or {}
+    value = coverage.get("percentCoverage")
+    if value is None:
+        value = coverage.get("percentComplete")
+    return float(value) if value is not None else None
 
 
 class OpenAQService:
@@ -154,6 +170,45 @@ class OpenAQService:
             ],
         }
 
+    def inspect_sensor(self, *, location_id: int, sensor_id: int) -> dict[str, Any]:
+        location_payload, location_cache = self.api.get_location(location_id)
+        location = _first_result(location_payload)
+        if not any(sensor.get("id") == sensor_id for sensor in location.get("sensors") or []):
+            raise PolicyError(
+                "SENSOR_LOCATION_MISMATCH",
+                f"Sensor {sensor_id} does not belong to location {location_id}.",
+                "sensor belongs to location",
+            )
+        sensor_payload, sensor_cache = self.api.get_sensor(sensor_id)
+        sensor = _first_result(sensor_payload)
+        return {
+            "status": "ok",
+            "data": {
+                "location": {
+                    "id": location.get("id"),
+                    "name": location.get("name"),
+                    "timezone": location.get("timezone"),
+                    "coordinates": location.get("coordinates"),
+                    "isMonitor": location.get("isMonitor"),
+                    "provider": location.get("provider"),
+                },
+                "sensor": sensor,
+            },
+            "meta": {},
+            "provenance": _provenance(
+                location,
+                Backend.API.value,
+                "hit" if location_cache and sensor_cache else "partial-or-miss",
+            ),
+            "usage": {
+                "api_requests": int(not location_cache) + int(not sensor_cache),
+                "archive_objects": 0,
+                "bytes": 0,
+                "rate_limit": _rate_limit(sensor_payload),
+            },
+            "warnings": [],
+        }
+
     def get_measurements(
         self,
         *,
@@ -223,11 +278,15 @@ class OpenAQService:
             Resolution.RAW: "measurements",
             Resolution.HOUR: "hours",
             Resolution.DAY: "days",
+            Resolution.MONTH: "days",
+            Resolution.YEAR: "years",
         }[plan.resolution]
+        rollup = "monthly" if plan.resolution is Resolution.MONTH else None
         api_limit = min(plan.max_results + 1, MAX_INLINE_RESULTS + 1)
         payload, measurement_cache = self.api.get_measurements(
             sensor_id=sensor_id,
             data=data_name,
+            rollup=rollup,
             datetime_from=plan.start.isoformat(),
             datetime_to=plan.end.isoformat(),
             limit=api_limit,
@@ -235,8 +294,7 @@ class OpenAQService:
         rows = _results(payload)
         truncated = len(rows) > plan.max_results
         rows = rows[: plan.max_results]
-        meta = payload.get("meta", {})
-        meta.update({"returned": len(rows), "truncated": truncated})
+        meta = {**payload.get("meta", {}), "returned": len(rows), "truncated": truncated}
         return {
             "status": "ok",
             "data": rows,
@@ -253,6 +311,273 @@ class OpenAQService:
                 "rate_limit": _rate_limit(payload),
             },
             "warnings": [],
+        }
+
+    def summarize_measurements(
+        self,
+        *,
+        location_id: int,
+        sensor_id: int,
+        datetime_from: str,
+        datetime_to: str,
+        group_by: str,
+    ) -> dict[str, Any]:
+        start, end, selected_group = validate_summary_query(
+            datetime_from=datetime_from,
+            datetime_to=datetime_to,
+            group_by=group_by,
+        )
+        location_payload, location_cache = self.api.get_location(location_id)
+        location = _first_result(location_payload)
+        if not any(sensor.get("id") == sensor_id for sensor in location.get("sensors") or []):
+            raise PolicyError(
+                "SENSOR_LOCATION_MISMATCH",
+                f"Sensor {sensor_id} does not belong to location {location_id}.",
+                "sensor belongs to location",
+            )
+        data_name, rollup, expected_groups = {
+            SummaryGroup.HOUR_OF_DAY: ("hours", "hourofday", 24),
+            SummaryGroup.DAY_OF_WEEK: ("hours", "dayofweek", 7),
+            SummaryGroup.MONTH_OF_YEAR: ("days", "monthofyear", 12),
+        }[selected_group]
+        payload, measurement_cache = self.api.get_measurements(
+            sensor_id=sensor_id,
+            data=data_name,
+            rollup=rollup,
+            datetime_from=start.isoformat(),
+            datetime_to=end.isoformat(),
+            limit=expected_groups,
+        )
+        rows = _results(payload)
+        return {
+            "status": "ok",
+            "data": rows,
+            "meta": {
+                **payload.get("meta", {}),
+                "groupBy": selected_group.value,
+                "returned": len(rows),
+            },
+            "provenance": _provenance(
+                location,
+                Backend.API.value,
+                "hit" if location_cache and measurement_cache else "partial-or-miss",
+            ),
+            "usage": {
+                "api_requests": int(not location_cache) + int(not measurement_cache),
+                "archive_objects": 0,
+                "bytes": 0,
+                "rate_limit": _rate_limit(payload),
+            },
+            "warnings": [
+                "This is an OpenAQ server-side aggregate. Inspect coverage before comparing groups."
+            ],
+        }
+
+    def resolve_parameter(
+        self, *, query: str, parameter_type: str | None = None, limit: int = 10
+    ) -> dict[str, Any]:
+        normalized_query = _normalize_name(query)
+        if not normalized_query:
+            raise PolicyError(
+                "PARAMETER_QUERY_REQUIRED",
+                "query must contain a pollutant or meteorological parameter name.",
+                "query is non-empty",
+            )
+        if parameter_type not in {None, "pollutant", "meteorological"}:
+            raise PolicyError(
+                "INVALID_PARAMETER_TYPE",
+                "parameter_type must be pollutant or meteorological.",
+                "parameter_type in {pollutant, meteorological}",
+            )
+        if not 1 <= limit <= 10:
+            raise PolicyError(
+                "PARAMETER_LIMIT_EXCEEDED", "limit must be between 1 and 10.", "1 <= limit <= 10"
+            )
+        payload, cache_hit = self.api.list_parameters(parameter_type)
+        ranked: list[tuple[int, str, dict[str, Any]]] = []
+        for parameter in _results(payload):
+            names = [parameter.get("name") or "", parameter.get("displayName") or ""]
+            normalized_names = [_normalize_name(name) for name in names]
+            if normalized_query in normalized_names:
+                rank = 0
+            elif any(name.startswith(normalized_query) for name in normalized_names):
+                rank = 1
+            elif any(normalized_query in name for name in normalized_names):
+                rank = 2
+            else:
+                continue
+            ranked.append((rank, normalized_names[0], parameter))
+        matches = [item[2] for item in sorted(ranked, key=lambda item: (item[0], item[1]))[:limit]]
+        return {
+            "status": "ok",
+            "data": matches,
+            "meta": {"returned": len(matches), "query": query},
+            "provenance": {
+                "source": Backend.API.value,
+                "attribution": "OpenAQ parameter catalog",
+                "cache": "hit" if cache_hit else "miss",
+            },
+            "usage": {
+                "api_requests": 0 if cache_hit else 1,
+                "archive_objects": 0,
+                "bytes": 0,
+                "rate_limit": _rate_limit(payload),
+            },
+            "warnings": [] if matches else ["No matching OpenAQ parameter was found."],
+        }
+
+    def compare_locations(
+        self,
+        *,
+        location_ids: list[int],
+        parameter_id: int,
+        minimum_coverage: float | None = None,
+    ) -> dict[str, Any]:
+        unique_ids = list(dict.fromkeys(location_ids))
+        if not 2 <= len(unique_ids) <= MAX_COMPARISON_LOCATIONS:
+            raise PolicyError(
+                "COMPARISON_SIZE_INVALID",
+                f"Compare between 2 and {MAX_COMPARISON_LOCATIONS} unique locations.",
+                f"2 <= unique locations <= {MAX_COMPARISON_LOCATIONS}",
+            )
+        if minimum_coverage is not None and not 0 <= minimum_coverage <= 100:
+            raise PolicyError(
+                "INVALID_MINIMUM_COVERAGE",
+                "minimum_coverage must be between 0 and 100.",
+                "0 <= minimum_coverage <= 100",
+            )
+        comparisons: list[dict[str, Any]] = []
+        api_requests = 0
+        cache_hits = 0
+        last_payload: dict[str, Any] = {}
+        for location_id in unique_ids:
+            location_payload, location_cache = self.api.get_location(location_id)
+            api_requests += int(not location_cache)
+            cache_hits += int(location_cache)
+            location = _first_result(location_payload)
+            matching = [
+                sensor
+                for sensor in location.get("sensors") or []
+                if (sensor.get("parameter") or {}).get("id") == parameter_id
+            ][:3]
+            sensor_details: list[dict[str, Any]] = []
+            for sensor_base in matching:
+                sensor_payload, sensor_cache = self.api.get_sensor(sensor_base["id"])
+                api_requests += int(not sensor_cache)
+                cache_hits += int(sensor_cache)
+                last_payload = sensor_payload
+                sensor = _first_result(sensor_payload)
+                coverage = _coverage_percent(sensor)
+                if minimum_coverage is not None and (
+                    coverage is None or coverage < minimum_coverage
+                ):
+                    continue
+                sensor_details.append(sensor)
+            comparisons.append(
+                {
+                    "id": location.get("id"),
+                    "name": location.get("name"),
+                    "country": location.get("country"),
+                    "coordinates": location.get("coordinates"),
+                    "timezone": location.get("timezone"),
+                    "isMonitor": location.get("isMonitor"),
+                    "provider": location.get("provider"),
+                    "owner": location.get("owner"),
+                    "instruments": location.get("instruments"),
+                    "licenses": location.get("licenses"),
+                    "sensors": sensor_details,
+                }
+            )
+        return {
+            "status": "ok",
+            "data": comparisons,
+            "meta": {"parameterId": parameter_id, "locationsCompared": len(comparisons)},
+            "provenance": {
+                "source": Backend.API.value,
+                "attribution": "OpenAQ and the providers named in each location",
+                "cache": f"{cache_hits} cache hits",
+            },
+            "usage": {
+                "api_requests": api_requests,
+                "archive_objects": 0,
+                "bytes": 0,
+                "rate_limit": _rate_limit(last_payload),
+            },
+            "warnings": [],
+        }
+
+    def summarize_available_data(
+        self,
+        *,
+        parameter_id: int,
+        iso: str | None = None,
+        monitor: bool | None = None,
+    ) -> dict[str, Any]:
+        if iso is None:
+            payload, cache_hit = self.api.list_countries(
+                parameters_id=parameter_id,
+                limit=MAX_COVERAGE_COUNTRIES,
+            )
+            return {
+                "status": "ok",
+                "data": {"countries": _results(payload)},
+                "meta": payload.get("meta", {}),
+                "provenance": {
+                    "source": Backend.API.value,
+                    "attribution": "OpenAQ country coverage catalog",
+                    "cache": "hit" if cache_hit else "miss",
+                },
+                "usage": {
+                    "api_requests": 0 if cache_hit else 1,
+                    "archive_objects": 0,
+                    "bytes": 0,
+                    "rate_limit": _rate_limit(payload),
+                },
+                "warnings": [],
+            }
+        payload, cache_hit = self.api.find_locations(
+            iso=iso,
+            bbox=None,
+            coordinates=None,
+            radius=None,
+            parameters_id=parameter_id,
+            monitor=monitor,
+            limit=MAX_LOCATION_RESULTS,
+        )
+        locations = _results(payload)
+        providers: dict[str, int] = {}
+        instruments: dict[str, int] = {}
+        for location in locations:
+            provider_name = (location.get("provider") or {}).get("name")
+            if provider_name:
+                providers[provider_name] = providers.get(provider_name, 0) + 1
+            for instrument in location.get("instruments") or []:
+                name = instrument.get("name")
+                if name:
+                    instruments[name] = instruments.get(name, 0) + 1
+        return {
+            "status": "ok",
+            "data": {
+                "sampledLocations": len(locations),
+                "providers": providers,
+                "instruments": instruments,
+                "locations": locations[:10],
+            },
+            "meta": {**payload.get("meta", {}), "parameterId": parameter_id, "iso": iso},
+            "provenance": {
+                "source": Backend.API.value,
+                "attribution": "OpenAQ and the providers named in sampled locations",
+                "cache": "hit" if cache_hit else "miss",
+            },
+            "usage": {
+                "api_requests": 0 if cache_hit else 1,
+                "archive_objects": 0,
+                "bytes": 0,
+                "rate_limit": _rate_limit(payload),
+            },
+            "warnings": [
+                "Provider and instrument counts describe at most the first 100 matching locations."
+            ],
         }
 
 

@@ -13,6 +13,7 @@ from .cache import ResponseCache
 LOCATION_TTL = timedelta(hours=24)
 LATEST_TTL = timedelta(minutes=5)
 MEASUREMENT_TTL = timedelta(hours=1)
+CATALOG_TTL = timedelta(days=7)
 
 
 def _to_dict(response: Any) -> dict[str, Any]:
@@ -100,11 +101,53 @@ class OpenAQAdapter:
             lambda: self.client.locations.latest(location_id),
         )
 
+    def get_sensor(self, sensor_id: int) -> tuple[dict[str, Any], bool]:
+        return self._cached(
+            f"sensor:{sensor_id}",
+            LOCATION_TTL,
+            lambda: self.client.sensors.get(sensor_id),
+        )
+
+    def list_parameters(
+        self, parameter_type: str | None = None
+    ) -> tuple[dict[str, Any], bool]:
+        arguments = {
+            "parameter_type": parameter_type,
+            "limit": 1000,
+            "page": 1,
+            "order_by": "id",
+            "sort_order": "asc",
+        }
+        key = "parameters:" + json.dumps(arguments, sort_keys=True, separators=(",", ":"))
+        return self._cached(
+            key,
+            CATALOG_TTL,
+            lambda: self.client.parameters.list(**arguments),
+        )
+
+    def list_countries(
+        self, *, parameters_id: int, limit: int
+    ) -> tuple[dict[str, Any], bool]:
+        arguments = {
+            "parameters_id": parameters_id,
+            "limit": limit,
+            "page": 1,
+            "order_by": "id",
+            "sort_order": "asc",
+        }
+        key = "countries:" + json.dumps(arguments, sort_keys=True, separators=(",", ":"))
+        return self._cached(
+            key,
+            CATALOG_TTL,
+            lambda: self.client.countries.list(**arguments),
+        )
+
     def get_measurements(
         self,
         *,
         sensor_id: int,
         data: str,
+        rollup: str | None,
         datetime_from: str,
         datetime_to: str,
         limit: int,
@@ -112,6 +155,7 @@ class OpenAQAdapter:
         arguments: dict[str, Any] = {
             "sensors_id": sensor_id,
             "data": data,
+            "rollup": rollup,
             "page": 1,
             "limit": limit,
         }

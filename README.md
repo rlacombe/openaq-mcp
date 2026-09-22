@@ -9,7 +9,12 @@ S3 archive.
 
 - `find_locations`: discover monitoring locations and sensors.
 - `get_latest`: retrieve the latest values for one location.
-- `get_measurements`: retrieve a bounded raw, hourly, or daily series.
+- `inspect_sensor`: inspect coverage, reporting period, and summary statistics.
+- `get_measurements`: retrieve a bounded raw, hourly, daily, monthly, or yearly series.
+- `summarize_measurements`: produce hour-of-day, day-of-week, or month-of-year profiles.
+- `resolve_parameter`: resolve human pollutant names to OpenAQ IDs and units.
+- `compare_locations`: compare 2–5 locations for one parameter and coverage threshold.
+- `summarize_available_data`: summarize country or bounded in-country availability.
 
 The server never exposes an arbitrary API request tool. Read
 [`docs/responsible-use.md`](docs/responsible-use.md) for its operating rules.
@@ -26,7 +31,8 @@ uv run ruff check .
 ```
 
 The normal test suite makes no network requests. Run the opt-in public-archive
-smoke test with `LIVE_OPENAQ_TESTS=1 uv run pytest tests/test_live_archive.py`.
+smoke test with
+`LIVE_OPENAQ_TESTS=1 uv run pytest --no-cov tests/test_live_archive.py`.
 
 Run the local stdio server:
 
@@ -52,8 +58,9 @@ Example MCP client configuration:
 
 The POC supports one location and sensor per measurement query. Raw queries up
 to 31 days use the API. Longer raw queries that end at least seven days ago use
-the public archive, up to one year and 100 MiB. Hourly and daily queries use
-OpenAQ's precomputed API resources.
+the public archive, up to one year and 100 MiB. Hourly, daily, monthly, yearly,
+and grouped summary queries use bounded API resources. Catalog lookups are
+cached for seven days.
 
 ## Data attribution
 

@@ -11,12 +11,29 @@ ARCHIVE_FRESHNESS = timedelta(days=7)
 MAX_ARCHIVE_INTERVAL = timedelta(days=366)
 MAX_ARCHIVE_OBJECTS = 366
 MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
+MAX_COMPARISON_LOCATIONS = 5
+MAX_COVERAGE_COUNTRIES = 100
+MAX_SUMMARY_INTERVAL = timedelta(days=366)
+MAX_RESOLUTION_INTERVAL = {
+    "hour": timedelta(days=366),
+    "day": timedelta(days=5 * 366),
+    "month": timedelta(days=5 * 366),
+    "year": timedelta(days=20 * 366),
+}
 
 
 class Resolution(StrEnum):
     RAW = "raw"
     HOUR = "hour"
     DAY = "day"
+    MONTH = "month"
+    YEAR = "year"
+
+
+class SummaryGroup(StrEnum):
+    HOUR_OF_DAY = "hour_of_day"
+    DAY_OF_WEEK = "day_of_week"
+    MONTH_OF_YEAR = "month_of_year"
 
 
 class Backend(StrEnum):
@@ -102,12 +119,22 @@ def plan_measurement_query(
     except ValueError as exc:
         raise PolicyError(
             "INVALID_RESOLUTION",
-            "resolution must be raw, hour, or day.",
-            "resolution in {raw, hour, day}",
+            "resolution must be raw, hour, day, month, or year.",
+            "resolution in {raw, hour, day, month, year}",
         ) from exc
 
     interval = end - start
-    if selected_resolution is not Resolution.RAW or interval <= SHORT_RAW_INTERVAL:
+    if selected_resolution is not Resolution.RAW:
+        maximum = MAX_RESOLUTION_INTERVAL[selected_resolution.value]
+        if interval > maximum:
+            maximum_days = maximum.days
+            raise PolicyError(
+                "API_INTERVAL_EXCEEDED",
+                f"{selected_resolution.value} queries may cover at most {maximum_days} days.",
+                f"{selected_resolution.value} interval <= {maximum_days} days",
+            )
+        return MeasurementPlan(Backend.API, start, end, selected_resolution, max_results)
+    if interval <= SHORT_RAW_INTERVAL:
         return MeasurementPlan(Backend.API, start, end, selected_resolution, max_results)
 
     current = (now or datetime.now(UTC)).astimezone(UTC)
@@ -139,3 +166,33 @@ def plan_measurement_query(
         )
     return MeasurementPlan(Backend.ARCHIVE, start, end, selected_resolution, max_results)
 
+
+def validate_summary_query(
+    *,
+    datetime_from: str,
+    datetime_to: str,
+    group_by: str,
+) -> tuple[datetime, datetime, SummaryGroup]:
+    start = parse_timestamp(datetime_from, "datetime_from")
+    end = parse_timestamp(datetime_to, "datetime_to")
+    if start >= end:
+        raise PolicyError(
+            "INVALID_INTERVAL",
+            "datetime_from must be earlier than datetime_to.",
+            "datetime_from < datetime_to",
+        )
+    if end - start > MAX_SUMMARY_INTERVAL:
+        raise PolicyError(
+            "SUMMARY_INTERVAL_EXCEEDED",
+            "Summary queries may cover at most 366 days.",
+            "summary interval <= 366 days",
+        )
+    try:
+        selected_group = SummaryGroup(group_by)
+    except ValueError as exc:
+        raise PolicyError(
+            "INVALID_SUMMARY_GROUP",
+            "group_by must be hour_of_day, day_of_week, or month_of_year.",
+            "group_by in {hour_of_day, day_of_week, month_of_year}",
+        ) from exc
+    return start, end, selected_group
