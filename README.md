@@ -1,9 +1,10 @@
 # OpenAQ MCP
 
-OpenAQ MCP gives AI tools and conventional Python clients a guarded way to use
-[OpenAQ](https://openaq.org/) data. It wraps the official OpenAQ Python SDK,
-caches repeated requests, sends historical bulk work to the public archive, and
-places firm budgets around every query.
+[OpenAQ](https://openaq.org/) is a nonprofit building an open air-quality data
+commons for researchers, developers, and communities around the world. OpenAQ
+MCP helps AI agents use that shared resource responsibly. It wraps the official
+OpenAQ Python SDK, caches repeated requests, sends historical bulk work to the
+public archive, and places firm budgets around every query.
 
 This repository is an independent proof of concept. OpenAQ has not endorsed or
 operated it.
@@ -16,21 +17,47 @@ tool's description and input schema, chooses a tool, and sends structured
 arguments. This server executes the request and returns structured data with
 provenance, usage, warnings, or a recoverable error.
 
-OpenAQ MCP runs locally over standard input and output. It does not host a web
-service or give a model unrestricted API access. The same service layer can be
-called from ordinary Python code, so MCP is an interface rather than a
-requirement.
+OpenAQ MCP runs locally over standard input and output. Agents receive a small
+set of purpose-built tools instead of unrestricted HTTP access. The same
+service layer can be called from ordinary Python code, so researchers can use
+its safeguards in notebooks and scripts as well as agent workflows.
+
+## Why this project uses MCP
+
+Instructions alone cannot reliably control API use. Agents may misunderstand
+guidance, retry rejected requests, or create expensive request loops. This
+project combines three layers:
+
+```text
+Markdown guidance
+  explains intent and the responsible workflow
+        ↓
+MCP tools
+  present a small, structured agent-facing interface
+        ↓
+Python service
+  enforces caching, routing, query plans, and shared budgets
+        ↓
+OpenAQ API and public archive
+```
+
+Markdown tells an agent how to behave. The MCP interface guides it toward
+bounded tasks. The Python service enforces the rules regardless of which model
+or client calls it. Keeping enforcement in the reusable library also gives
+researchers the same protections when they work without an agent.
 
 ## Why responsible access matters
 
-OpenAQ maintains a shared public resource spanning years of observations from
-many providers. An agent can generate expensive repeated requests much faster
-than a person. This server makes the efficient path the easy path: discover
-first, inspect cost, cache metadata, use server-side aggregates, route suitable
-history to the public archive, and keep large results out of chat context.
+OpenAQ's data commons spans years of observations from many upstream providers.
+An agent can generate repeated requests much faster than a person. The server
+makes the efficient path easy: discover first, inspect cost, cache metadata,
+use server-side aggregates, route suitable history to the public archive, and
+keep large results out of chat context. These safeguards help OpenAQ serve more
+researchers and developers from the same nonprofit infrastructure.
 
-Read [the responsible-use rules](docs/responsible-use.md) before changing the
-budgets or exposing the server to other users.
+Agents should use this MCP and follow its
+[responsible-use rules](docs/responsible-use.md) when accessing the OpenAQ API
+and public archive.
 
 ## Capabilities
 
