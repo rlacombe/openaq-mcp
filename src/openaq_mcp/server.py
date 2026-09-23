@@ -5,19 +5,21 @@ from typing import Any
 
 import anyio
 
+from . import __version__
 from .archive import ArchiveClient
 from .cache import ResponseCache
 from .openaq_adapter import OpenAQAdapter
 from .service import OpenAQService, error_response
 
 INSTRUCTIONS = (
-    "Discover locations before requesting measurements. Every measurement request must include "
-    "one location, one sensor, timezone-aware start and end timestamps, and an explicit "
-    "resolution. "
+    "Discover locations before requesting measurements. Use plan_query for work spanning several "
+    "locations or sensors, inspect its cost estimate, then pass its plan ID to run_query. "
+    "Single-series requests require one location, one sensor, timezone-aware timestamps, and an "
+    "explicit resolution. "
     "Inspect sensor coverage before large queries. Start small, reuse cached results, preserve "
     "attribution, and narrow "
     "rejected queries instead of repeating them. The server chooses the API or public archive "
-    "the requested scientific resolution."
+    "while preserving the requested scientific resolution."
 )
 
 _service: OpenAQService | None = None
@@ -53,7 +55,73 @@ def create_server() -> Any:
     from mcp.server.mcpserver import MCPServer
     from mcp.types import ToolAnnotations
 
-    server = MCPServer("openaq-mcp", instructions=INSTRUCTIONS)
+    server = MCPServer("openaq-mcp", version=__version__, instructions=INSTRUCTIONS)
+
+    @server.tool(
+        name="plan_query",
+        description=(
+            "Plan a bounded file-backed query for up to 100 OpenAQ locations and all matching "
+            "sensors for one parameter. The plan resolves sensors, routes API and archive work, "
+            "and reports estimated requests and archive objects without downloading measurements."
+        ),
+        annotations=ToolAnnotations(
+            title="Plan a multi-location OpenAQ query",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=True,
+        ),
+    )
+    async def plan_query(
+        location_ids: list[int],
+        parameter_id: int,
+        datetime_from: str,
+        datetime_to: str,
+        resolution: str,
+    ) -> dict[str, Any]:
+        return await _call(
+            "plan_query",
+            location_ids=location_ids,
+            parameter_id=parameter_id,
+            datetime_from=datetime_from,
+            datetime_to=datetime_to,
+            resolution=resolution,
+        )
+
+    @server.tool(
+        name="run_query",
+        description=(
+            "Execute a previously inspected query plan. Large results are written as CSV in the "
+            "server-managed result directory. Execution shares fixed API, archive-object, and byte "
+            "budgets across the whole job."
+        ),
+        annotations=ToolAnnotations(
+            title="Run a planned OpenAQ query",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def run_query(plan_id: str) -> dict[str, Any]:
+        return await _call("run_query", plan_id=plan_id)
+
+    @server.tool(
+        name="inspect_result",
+        description=(
+            "Inspect a saved query plan or completed result by ID. Returns its status, query, "
+            "targets, budgets, provenance, usage, and local output path without rerunning it."
+        ),
+        annotations=ToolAnnotations(
+            title="Inspect an OpenAQ query result",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def inspect_result(result_id: str) -> dict[str, Any]:
+        return await _call("inspect_result", result_id=result_id)
 
     @server.tool(
         name="find_locations",

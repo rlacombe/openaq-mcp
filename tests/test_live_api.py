@@ -16,6 +16,7 @@ pytestmark = pytest.mark.skipif(
 async def test_small_live_api_workflow(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     assert os.getenv("OPENAQ_API_KEY"), "OPENAQ_API_KEY is required for the live API test"
     monkeypatch.setenv("OPENAQ_MCP_CACHE_PATH", str(tmp_path / "live-api.sqlite3"))
+    monkeypatch.setenv("OPENAQ_MCP_RESULT_DIR", str(tmp_path / "results"))
     server_module.close_service()
 
     try:
@@ -44,5 +45,32 @@ async def test_small_live_api_workflow(monkeypatch: pytest.MonkeyPatch, tmp_path
             assert 1 <= len(measurements["data"]) <= 5
             assert all(item["parameter"]["name"] == "pm10" for item in measurements["data"])
             assert measurements["usage"]["api_requests"] <= 2
+
+            plan_result = await client.call_tool(
+                "plan_query",
+                {
+                    "location_ids": [2178],
+                    "parameter_id": 1,
+                    "datetime_from": "2022-05-03T00:00:00Z",
+                    "datetime_to": "2022-05-04T00:00:00Z",
+                    "resolution": "hour",
+                },
+            )
+            plan = plan_result.structured_content
+            assert plan["status"] == "ok"
+            assert plan["data"]["estimate"]["sensors"] >= 1
+
+            run_result = await client.call_tool(
+                "run_query", {"plan_id": plan["data"]["plan_id"]}
+            )
+            completed = run_result.structured_content
+            assert completed["status"] == "ok"
+            assert completed["data"]["status"] == "complete"
+            assert completed["data"]["output"]["rows"] >= 1
+
+            inspect_result = await client.call_tool(
+                "inspect_result", {"result_id": plan["data"]["plan_id"]}
+            )
+            assert inspect_result.structured_content["data"]["status"] == "complete"
     finally:
         server_module.close_service()

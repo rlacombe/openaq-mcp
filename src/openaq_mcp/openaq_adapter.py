@@ -108,9 +108,7 @@ class OpenAQAdapter:
             lambda: self.client.sensors.get(sensor_id),
         )
 
-    def list_parameters(
-        self, parameter_type: str | None = None
-    ) -> tuple[dict[str, Any], bool]:
+    def list_parameters(self, parameter_type: str | None = None) -> tuple[dict[str, Any], bool]:
         arguments = {
             "parameter_type": parameter_type,
             "limit": 1000,
@@ -125,9 +123,7 @@ class OpenAQAdapter:
             lambda: self.client.parameters.list(**arguments),
         )
 
-    def list_countries(
-        self, *, parameters_id: int, limit: int
-    ) -> tuple[dict[str, Any], bool]:
+    def list_countries(self, *, parameters_id: int, limit: int) -> tuple[dict[str, Any], bool]:
         arguments = {
             "parameters_id": parameters_id,
             "limit": limit,
@@ -151,12 +147,13 @@ class OpenAQAdapter:
         datetime_from: str,
         datetime_to: str,
         limit: int,
+        page: int = 1,
     ) -> tuple[dict[str, Any], bool]:
         arguments: dict[str, Any] = {
             "sensors_id": sensor_id,
             "data": data,
             "rollup": rollup,
-            "page": 1,
+            "page": page,
             "limit": limit,
         }
         arguments["datetime_from"] = datetime_from

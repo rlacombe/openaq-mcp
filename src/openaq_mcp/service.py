@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .archive import ArchiveClient
+from .jobs import QueryJobs, ResultStore
 from .openaq_adapter import OpenAQAdapter
 from .policy import (
     MAX_COMPARISON_LOCATIONS,
@@ -63,13 +64,42 @@ def _coverage_percent(sensor: dict[str, Any]) -> float | None:
 
 
 class OpenAQService:
-    def __init__(self, api: OpenAQAdapter, archive: ArchiveClient) -> None:
+    def __init__(
+        self,
+        api: OpenAQAdapter,
+        archive: ArchiveClient,
+        result_store: ResultStore | None = None,
+    ) -> None:
         self.api = api
         self.archive = archive
+        self.jobs = QueryJobs(api, archive, result_store)
 
     def close(self) -> None:
         self.api.close()
         self.archive.close()
+
+    def plan_query(
+        self,
+        *,
+        location_ids: list[int],
+        parameter_id: int,
+        datetime_from: str,
+        datetime_to: str,
+        resolution: str,
+    ) -> dict[str, Any]:
+        return self.jobs.plan_query(
+            location_ids=location_ids,
+            parameter_id=parameter_id,
+            datetime_from=datetime_from,
+            datetime_to=datetime_to,
+            resolution=resolution,
+        )
+
+    def run_query(self, *, plan_id: str) -> dict[str, Any]:
+        return self.jobs.run_query(plan_id=plan_id)
+
+    def inspect_result(self, *, result_id: str) -> dict[str, Any]:
+        return self.jobs.inspect_result(result_id=result_id)
 
     def find_locations(
         self,

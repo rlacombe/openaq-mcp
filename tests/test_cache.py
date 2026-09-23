@@ -26,4 +26,3 @@ def test_expired_response_is_removed(tmp_path) -> None:
     created = datetime(2026, 1, 1, tzinfo=UTC)
     cache.put("key", {"value": 1}, timedelta(minutes=5), now=created)
     assert cache.get("key", now=created + timedelta(minutes=6)) is None
-

@@ -11,6 +11,9 @@ async def test_server_exposes_only_guarded_task_level_tools() -> None:
         tools = await client.list_tools()
 
     assert [tool.name for tool in tools.tools] == [
+        "plan_query",
+        "run_query",
+        "inspect_result",
         "find_locations",
         "get_latest",
         "inspect_sensor",
@@ -20,7 +23,15 @@ async def test_server_exposes_only_guarded_task_level_tools() -> None:
         "compare_locations",
         "summarize_available_data",
     ]
-    assert all(tool.annotations and tool.annotations.read_only_hint for tool in tools.tools)
+    assert all(tool.annotations for tool in tools.tools)
+    annotations = {tool.name: tool.annotations for tool in tools.tools}
+    assert annotations["plan_query"].read_only_hint is False
+    assert annotations["run_query"].read_only_hint is False
+    assert all(
+        annotation.read_only_hint
+        for name, annotation in annotations.items()
+        if name not in {"plan_query", "run_query"}
+    )
 
 
 class EchoService:
@@ -45,6 +56,18 @@ class EchoService:
 @pytest.mark.parametrize(
     ("tool_name", "arguments"),
     [
+        (
+            "plan_query",
+            {
+                "location_ids": [1, 2],
+                "parameter_id": 2,
+                "datetime_from": "2024-01-01T00:00:00Z",
+                "datetime_to": "2024-02-01T00:00:00Z",
+                "resolution": "day",
+            },
+        ),
+        ("run_query", {"plan_id": "a" * 32}),
+        ("inspect_result", {"result_id": "a" * 32}),
         ("find_locations", {"iso": "US"}),
         ("get_latest", {"location_id": 1}),
         ("inspect_sensor", {"location_id": 1, "sensor_id": 10}),

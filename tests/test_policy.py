@@ -6,6 +6,7 @@ from openaq_mcp.policy import (
     Backend,
     PolicyError,
     SummaryGroup,
+    plan_bulk_window,
     plan_measurement_query,
     validate_summary_query,
 )
@@ -95,6 +96,28 @@ def test_long_recent_raw_query_suggests_a_split() -> None:
         )
     assert caught.value.code == "MIXED_BACKEND_INTERVAL"
     assert len(caught.value.suggestions) == 2
+
+
+def test_bulk_raw_query_routes_archive_and_recent_api() -> None:
+    plan = plan_bulk_window(
+        datetime_from="2026-01-01T00:00:00Z",
+        datetime_to="2026-09-22T00:00:00Z",
+        resolution="raw",
+        now=NOW,
+    )
+    assert [segment.backend for segment in plan.segments] == [Backend.ARCHIVE, Backend.API]
+    assert plan.segments[0].end == plan.segments[1].start
+
+
+def test_bulk_raw_query_is_limited_to_ten_years() -> None:
+    with pytest.raises(PolicyError) as caught:
+        plan_bulk_window(
+            datetime_from="2010-01-01T00:00:00Z",
+            datetime_to="2025-01-01T00:00:00Z",
+            resolution="raw",
+            now=NOW,
+        )
+    assert caught.value.code == "BULK_INTERVAL_EXCEEDED"
 
 
 def test_summary_is_bounded_to_one_year() -> None:

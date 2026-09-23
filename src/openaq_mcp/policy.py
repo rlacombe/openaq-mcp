@@ -14,6 +14,13 @@ MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 MAX_COMPARISON_LOCATIONS = 5
 MAX_COVERAGE_COUNTRIES = 100
 MAX_SUMMARY_INTERVAL = timedelta(days=366)
+MAX_BULK_LOCATIONS = 100
+MAX_BULK_SENSORS = 500
+MAX_BULK_INTERVAL = timedelta(days=10 * 366)
+MAX_BULK_API_REQUESTS = 1000
+DEFAULT_BULK_ARCHIVE_BYTES = 1024 * 1024 * 1024
+MAX_BULK_ARCHIVE_BYTES = 5 * 1024 * 1024 * 1024
+MAX_BULK_ARCHIVE_OBJECTS = 5000
 MAX_RESOLUTION_INTERVAL = {
     "hour": timedelta(days=366),
     "day": timedelta(days=5 * 366),
@@ -72,6 +79,21 @@ class MeasurementPlan:
     end: datetime
     resolution: Resolution
     max_results: int
+
+
+@dataclass(frozen=True)
+class BulkSegment:
+    backend: Backend
+    start: datetime
+    end: datetime
+
+
+@dataclass(frozen=True)
+class BulkPlanWindow:
+    start: datetime
+    end: datetime
+    resolution: Resolution
+    segments: tuple[BulkSegment, ...]
 
 
 def parse_timestamp(value: str, field: str) -> datetime:
@@ -165,6 +187,71 @@ def plan_measurement_query(
             ],
         )
     return MeasurementPlan(Backend.ARCHIVE, start, end, selected_resolution, max_results)
+
+
+def plan_bulk_window(
+    *,
+    datetime_from: str,
+    datetime_to: str,
+    resolution: str,
+    now: datetime | None = None,
+) -> BulkPlanWindow:
+    """Route a file-backed query, including mixed historical/recent raw intervals."""
+    start = parse_timestamp(datetime_from, "datetime_from")
+    end = parse_timestamp(datetime_to, "datetime_to")
+    if start >= end:
+        raise PolicyError(
+            "INVALID_INTERVAL",
+            "datetime_from must be earlier than datetime_to.",
+            "datetime_from < datetime_to",
+        )
+    try:
+        selected_resolution = Resolution(resolution)
+    except ValueError as exc:
+        raise PolicyError(
+            "INVALID_RESOLUTION",
+            "resolution must be raw, hour, day, month, or year.",
+            "resolution in {raw, hour, day, month, year}",
+        ) from exc
+
+    interval = end - start
+    if selected_resolution is not Resolution.RAW:
+        maximum = MAX_RESOLUTION_INTERVAL[selected_resolution.value]
+        if interval > maximum:
+            raise PolicyError(
+                "API_INTERVAL_EXCEEDED",
+                f"{selected_resolution.value} queries may cover at most {maximum.days} days.",
+                f"{selected_resolution.value} interval <= {maximum.days} days",
+            )
+        return BulkPlanWindow(
+            start, end, selected_resolution, (BulkSegment(Backend.API, start, end),)
+        )
+
+    if interval > MAX_BULK_INTERVAL:
+        raise PolicyError(
+            "BULK_INTERVAL_EXCEEDED",
+            "File-backed raw queries may cover at most ten years.",
+            "raw bulk interval <= 3660 days",
+        )
+    if interval <= SHORT_RAW_INTERVAL:
+        segments = (BulkSegment(Backend.API, start, end),)
+        return BulkPlanWindow(start, end, selected_resolution, segments)
+
+    cutoff = (now or datetime.now(UTC)).astimezone(UTC) - ARCHIVE_FRESHNESS
+    segments: list[BulkSegment] = []
+    archive_end = min(end, cutoff)
+    if start < archive_end:
+        segments.append(BulkSegment(Backend.ARCHIVE, start, archive_end))
+    if end > cutoff:
+        recent_start = max(start, cutoff)
+        if end - recent_start > SHORT_RAW_INTERVAL:
+            raise PolicyError(
+                "RECENT_RAW_INTERVAL_EXCEEDED",
+                "The recent API segment may cover at most 31 days.",
+                "recent raw API segment <= 31 days",
+            )
+        segments.append(BulkSegment(Backend.API, recent_start, end))
+    return BulkPlanWindow(start, end, selected_resolution, tuple(segments))
 
 
 def validate_summary_query(

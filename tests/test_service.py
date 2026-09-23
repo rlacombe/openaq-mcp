@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from openaq_mcp.jobs import ResultStore
 from openaq_mcp.policy import PolicyError
 from openaq_mcp.service import OpenAQService
 
@@ -130,8 +132,8 @@ def api() -> FakeAPI:
 
 
 @pytest.fixture
-def service(api: FakeAPI) -> OpenAQService:
-    return OpenAQService(api, FakeArchive())  # type: ignore[arg-type]
+def service(api: FakeAPI, tmp_path: Path) -> OpenAQService:
+    return OpenAQService(api, FakeArchive(), ResultStore(tmp_path))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

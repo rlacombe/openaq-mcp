@@ -35,7 +35,8 @@ class Client:
 def test_measurement_rollup_is_forwarded_and_cached(tmp_path) -> None:
     client = Client()
     adapter = OpenAQAdapter(
-        ResponseCache(tmp_path / "cache.sqlite3"), client=client  # type: ignore[arg-type]
+        ResponseCache(tmp_path / "cache.sqlite3"),
+        client=client,  # type: ignore[arg-type]
     )
     arguments = {
         "sensor_id": 10,
@@ -59,7 +60,8 @@ def test_measurement_rollup_is_forwarded_and_cached(tmp_path) -> None:
 def test_parameter_catalog_cache_is_scoped_by_type(tmp_path) -> None:
     client = Client()
     adapter = OpenAQAdapter(
-        ResponseCache(tmp_path / "cache.sqlite3"), client=client  # type: ignore[arg-type]
+        ResponseCache(tmp_path / "cache.sqlite3"),
+        client=client,  # type: ignore[arg-type]
     )
 
     adapter.list_parameters("pollutant")

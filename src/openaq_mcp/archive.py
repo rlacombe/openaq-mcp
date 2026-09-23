@@ -65,6 +65,8 @@ class ArchiveClient:
         timezone: str,
         start: datetime,
         end: datetime,
+        max_objects: int = MAX_ARCHIVE_OBJECTS,
+        max_bytes: int = MAX_ARCHIVE_BYTES,
     ) -> list[ArchiveObject]:
         local_zone = ZoneInfo(timezone)
         local_start = start.astimezone(local_zone)
@@ -76,9 +78,7 @@ class ArchiveClient:
         objects: list[ArchiveObject] = []
         while year_month <= final_year_month:
             year, month = year_month
-            prefix = (
-                f"records/csv.gz/locationid={location_id}/year={year:04d}/month={month:02d}/"
-            )
+            prefix = f"records/csv.gz/locationid={location_id}/year={year:04d}/month={month:02d}/"
             for item in self._list_prefix(prefix):
                 match = ARCHIVE_DATE.search(item.key)
                 if match is None:
@@ -89,20 +89,67 @@ class ArchiveClient:
             year_month = (year + 1, 1) if month == 12 else (year, month + 1)
         unique = sorted({item.key: item for item in objects}.values(), key=lambda item: item.key)
         total_bytes = sum(item.size for item in unique)
-        if len(unique) > MAX_ARCHIVE_OBJECTS:
+        if len(unique) > max_objects:
             raise PolicyError(
                 "ARCHIVE_OBJECT_LIMIT_EXCEEDED",
-                f"The archive manifest contains {len(unique)} objects; the limit is "
-                f"{MAX_ARCHIVE_OBJECTS}.",
-                f"archive objects <= {MAX_ARCHIVE_OBJECTS}",
+                f"The archive manifest contains {len(unique)} objects; the limit is {max_objects}.",
+                f"archive objects <= {max_objects}",
             )
-        if total_bytes > MAX_ARCHIVE_BYTES:
+        if total_bytes > max_bytes:
             raise PolicyError(
                 "ARCHIVE_BYTE_LIMIT_EXCEEDED",
-                f"The archive manifest is {total_bytes} bytes; the limit is {MAX_ARCHIVE_BYTES}.",
-                f"archive bytes <= {MAX_ARCHIVE_BYTES}",
+                f"The archive manifest is {total_bytes} bytes; the limit is {max_bytes}.",
+                f"archive bytes <= {max_bytes}",
             )
         return unique
+
+    def measurements_for_sensors(
+        self,
+        *,
+        manifest: list[ArchiveObject],
+        sensor_ids: set[int],
+        start: datetime,
+        end: datetime,
+        emit: Any,
+    ) -> tuple[int, int, int]:
+        """Download each archive object once and emit matching rows incrementally."""
+        bytes_downloaded = 0
+        objects_downloaded = 0
+        rows_emitted = 0
+        for item in manifest:
+            response = self.client.get(f"{BUCKET_URL}/{quote(item.key, safe='/=')}")
+            response.raise_for_status()
+            bytes_downloaded += len(response.content)
+            objects_downloaded += 1
+            with gzip.GzipFile(fileobj=io.BytesIO(response.content)) as compressed:
+                text = io.TextIOWrapper(compressed, encoding="utf-8-sig", newline="")
+                for row in csv.DictReader(text):
+                    row_sensor = row.get("sensors_id") or row.get("sensor_id")
+                    if row_sensor is None or int(row_sensor) not in sensor_ids:
+                        continue
+                    timestamp_text = row.get("datetime")
+                    if not timestamp_text:
+                        continue
+                    timestamp = datetime.fromisoformat(timestamp_text.replace("Z", "+00:00"))
+                    if not start <= timestamp.astimezone(UTC) < end:
+                        continue
+                    emit(
+                        {
+                            "locationId": int(row["location_id"]),
+                            "sensorsId": int(row_sensor),
+                            "location": row.get("location"),
+                            "datetime": timestamp_text,
+                            "coordinates": {
+                                "latitude": float(row["lat"]),
+                                "longitude": float(row["lon"]),
+                            },
+                            "parameter": row.get("parameter"),
+                            "units": row.get("units") or row.get("unit"),
+                            "value": float(row["value"]),
+                        }
+                    )
+                    rows_emitted += 1
+        return bytes_downloaded, objects_downloaded, rows_emitted
 
     def measurements(
         self,

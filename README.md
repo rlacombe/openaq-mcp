@@ -1,44 +1,75 @@
 # OpenAQ MCP
 
-A proof-of-concept MCP server for responsible access to OpenAQ data. It wraps the
-official OpenAQ Python SDK, makes every measurement query bounded, caches API
-responses, and routes eligible historical raw-data requests to the OpenAQ public
-S3 archive.
+OpenAQ MCP gives AI tools and conventional Python clients a guarded way to use
+[OpenAQ](https://openaq.org/) data. It wraps the official OpenAQ Python SDK,
+caches repeated requests, sends historical bulk work to the public archive, and
+places firm budgets around every query.
 
-## Tools
+This repository is an independent proof of concept. OpenAQ has not endorsed or
+operated it.
 
-- `find_locations`: discover monitoring locations and sensors.
-- `get_latest`: retrieve the latest values for one location.
-- `inspect_sensor`: inspect coverage, reporting period, and summary statistics.
-- `get_measurements`: retrieve a bounded raw, hourly, daily, monthly, or yearly series.
-- `summarize_measurements`: produce hour-of-day, day-of-week, or month-of-year profiles.
-- `resolve_parameter`: resolve human pollutant names to OpenAQ IDs and units.
-- `compare_locations`: compare 2–5 locations for one parameter and coverage threshold.
-- `summarize_available_data`: summarize country or bounded in-country availability.
+## What an MCP server does
 
-The server never exposes an arbitrary API request tool. Read
-[`docs/responsible-use.md`](docs/responsible-use.md) for its operating rules.
+The [Model Context Protocol](https://modelcontextprotocol.io/) lets an
+application offer named tools to an AI client. The client discovers each
+tool's description and input schema, chooses a tool, and sends structured
+arguments. This server executes the request and returns structured data with
+provenance, usage, warnings, or a recoverable error.
 
-## Development
+OpenAQ MCP runs locally over standard input and output. It does not host a web
+service or give a model unrestricted API access. The same service layer can be
+called from ordinary Python code, so MCP is an interface rather than a
+requirement.
 
-Python 3.11 or newer is required.
+## Why responsible access matters
+
+OpenAQ maintains a shared public resource spanning years of observations from
+many providers. An agent can generate expensive repeated requests much faster
+than a person. This server makes the efficient path the easy path: discover
+first, inspect cost, cache metadata, use server-side aggregates, route suitable
+history to the public archive, and keep large results out of chat context.
+
+Read [the responsible-use rules](docs/responsible-use.md) before changing the
+budgets or exposing the server to other users.
+
+## Capabilities
+
+Small interactive tools return bounded results inline:
+
+- `find_locations` discovers monitoring locations and sensors.
+- `get_latest` retrieves the latest values for one location.
+- `inspect_sensor` reports coverage, dates, and summary statistics.
+- `get_measurements` retrieves one bounded raw or aggregate series.
+- `summarize_measurements` computes bounded temporal profiles.
+- `resolve_parameter` maps pollutant names to OpenAQ IDs and units.
+- `compare_locations` compares metadata for two to five locations.
+- `summarize_available_data` describes geographic availability.
+
+Larger research queries follow a three-step workflow:
+
+1. `plan_query` resolves up to 100 locations and 500 matching sensors, chooses
+   API and archive segments, and estimates shared job costs.
+2. `run_query` executes the saved plan within its budgets and writes a CSV file
+   to a server-managed directory.
+3. `inspect_result` retrieves the saved plan, status, provenance, usage, row
+   count, and output path without repeating upstream work.
+
+Raw file-backed queries may cover ten years. Long historical segments use the
+public archive. A recent segment uses the API, including when one query crosses
+the archive freshness boundary. Hourly, daily, monthly, and yearly jobs use the
+corresponding bounded API resources. See [query jobs](docs/query-jobs.md) for
+the routing and budget model.
+
+## Install and run
+
+Python 3.11 or newer and an [OpenAQ API key](https://explore.openaq.org/) are
+required for API-backed tools.
 
 ```console
+git clone https://github.com/rlacombe/openaq-mcp.git
+cd openaq-mcp
 uv sync --extra dev
 cp .env.example .env
-uv run pytest
-uv run ruff check .
-```
-
-The normal test suite makes no network requests. Run the opt-in public-archive
-smoke test with
-`LIVE_OPENAQ_TESTS=1 uv run pytest --no-cov tests/test_live_archive.py`.
-Run the bounded live API workflow with
-`LIVE_OPENAQ_API_TESTS=1 OPENAQ_API_KEY=... uv run pytest --no-cov tests/test_live_api.py`.
-
-Run the local stdio server:
-
-```console
 OPENAQ_API_KEY=... uv run openaq-mcp
 ```
 
@@ -50,22 +81,60 @@ Example MCP client configuration:
     "openaq": {
       "command": "uv",
       "args": ["--directory", "/path/to/openaq-mcp", "run", "openaq-mcp"],
-      "env": { "OPENAQ_API_KEY": "..." }
+      "env": {
+        "OPENAQ_API_KEY": "...",
+        "OPENAQ_MCP_RESULT_DIR": "/path/to/openaq-results"
+      }
     }
   }
 }
 ```
 
-## Scope
+The default result directory is `~/.cache/openaq-mcp/results`. Set
+`OPENAQ_MCP_MAX_ARCHIVE_BYTES` to an integer number of bytes to change the
+file-backed job ceiling. The default is 1 GiB and the hard maximum is 5 GiB.
 
-The POC supports one location and sensor per measurement query. Raw queries up
-to 31 days use the API. Longer raw queries that end at least seven days ago use
-the public archive, up to one year and 100 MiB. Hourly, daily, monthly, yearly,
-and grouped summary queries use bounded API resources. Catalog lookups are
-cached for seven days.
+## Use the library without an agent
+
+The service is ordinary synchronous Python:
+
+```python
+from openaq_mcp.archive import ArchiveClient
+from openaq_mcp.cache import ResponseCache
+from openaq_mcp.openaq_adapter import OpenAQAdapter
+from openaq_mcp.service import OpenAQService
+
+service = OpenAQService(OpenAQAdapter(ResponseCache()), ArchiveClient())
+try:
+    result = service.find_locations(iso="FR", parameter_id=2, limit=10)
+finally:
+    service.close()
+```
+
+`OpenAQService.plan_query`, `run_query`, and `inspect_result` expose the same
+file-backed workflow used by MCP clients.
+
+## Development and tests
+
+```console
+uv run ruff check .
+uv run pytest
+```
+
+The default suite makes no network requests. Two opt-in tests make small,
+bounded live requests:
+
+```console
+LIVE_OPENAQ_TESTS=1 uv run pytest --no-cov tests/test_live_archive.py
+LIVE_OPENAQ_API_TESTS=1 OPENAQ_API_KEY=... uv run pytest --no-cov tests/test_live_api.py
+```
+
+See [the testing guide](tests/README.md) and
+[package architecture](src/openaq_mcp/README.md).
 
 ## Data attribution
 
-OpenAQ aggregates data from many upstream providers. Tool responses preserve
-the location's provider and license metadata. Users remain responsible for the
-applicable OpenAQ and upstream-provider terms.
+OpenAQ aggregates observations from many upstream providers. Plans and tool
+responses preserve provider and license metadata where OpenAQ supplies it.
+Users must retain OpenAQ attribution and follow the terms attached to each
+upstream dataset.
