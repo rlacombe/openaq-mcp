@@ -1,3 +1,5 @@
+"""Task-level OpenAQ operations shared by Python callers and MCP tools."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -64,6 +66,14 @@ def _coverage_percent(sensor: dict[str, Any]) -> float | None:
 
 
 class OpenAQService:
+    """Apply policy, routing, provenance, and usage reporting to OpenAQ tasks.
+
+    Each method returns the common tool-response envelope: `status`, `data`,
+    `meta`, `provenance`, `usage`, and `warnings`. Policy violations raise
+    :class:`PolicyError`; the MCP transport converts them with
+    :func:`error_response`.
+    """
+
     def __init__(
         self,
         api: OpenAQAdapter,
@@ -75,6 +85,7 @@ class OpenAQService:
         self.jobs = QueryJobs(api, archive, result_store)
 
     def close(self) -> None:
+        """Close API and archive network clients owned by the service."""
         self.api.close()
         self.archive.close()
 
@@ -87,6 +98,7 @@ class OpenAQService:
         datetime_to: str,
         resolution: str,
     ) -> dict[str, Any]:
+        """Create a persistent, costed plan for a multi-location query."""
         return self.jobs.plan_query(
             location_ids=location_ids,
             parameter_id=parameter_id,
@@ -96,9 +108,11 @@ class OpenAQService:
         )
 
     def run_query(self, *, plan_id: str) -> dict[str, Any]:
+        """Run a saved file-backed plan within its shared resource budgets."""
         return self.jobs.run_query(plan_id=plan_id)
 
     def inspect_result(self, *, result_id: str) -> dict[str, Any]:
+        """Inspect persistent plan or result metadata without upstream access."""
         return self.jobs.inspect_result(result_id=result_id)
 
     def find_locations(
@@ -113,6 +127,12 @@ class OpenAQService:
         monitor: bool | None = None,
         limit: int = 25,
     ) -> dict[str, Any]:
+        """Discover a bounded set of locations using exactly one geography.
+
+        Geography is a country code, bounding box, or point plus radius. Use
+        this method before measurement retrieval to obtain valid location and
+        sensor IDs.
+        """
         selectors = sum(
             [
                 iso is not None,
@@ -176,6 +196,7 @@ class OpenAQService:
         }
 
     def get_latest(self, location_id: int) -> dict[str, Any]:
+        """Return the latest value in each time series at one location."""
         location_payload, location_cache = self.api.get_location(location_id)
         latest_payload, latest_cache = self.api.get_latest(location_id)
         location = _first_result(location_payload)
@@ -201,6 +222,7 @@ class OpenAQService:
         }
 
     def inspect_sensor(self, *, location_id: int, sensor_id: int) -> dict[str, Any]:
+        """Return sensor coverage and verify that it belongs to the location."""
         location_payload, location_cache = self.api.get_location(location_id)
         location = _first_result(location_payload)
         if not any(sensor.get("id") == sensor_id for sensor in location.get("sensors") or []):
@@ -249,6 +271,12 @@ class OpenAQService:
         resolution: str,
         max_results: int = 500,
     ) -> dict[str, Any]:
+        """Return one bounded sensor series at an explicit resolution.
+
+        Policy selects the API or public archive. Results stay inline and may
+        be truncated; multi-location or complete exports belong in a planned
+        file-backed query.
+        """
         plan = plan_measurement_query(
             datetime_from=datetime_from,
             datetime_to=datetime_to,
@@ -352,6 +380,7 @@ class OpenAQService:
         datetime_to: str,
         group_by: str,
     ) -> dict[str, Any]:
+        """Request a bounded OpenAQ temporal profile for one sensor."""
         start, end, selected_group = validate_summary_query(
             datetime_from=datetime_from,
             datetime_to=datetime_to,
@@ -406,6 +435,7 @@ class OpenAQService:
     def resolve_parameter(
         self, *, query: str, parameter_type: str | None = None, limit: int = 10
     ) -> dict[str, Any]:
+        """Resolve a human parameter name to bounded OpenAQ catalog matches."""
         normalized_query = _normalize_name(query)
         if not normalized_query:
             raise PolicyError(
@@ -463,6 +493,7 @@ class OpenAQService:
         parameter_id: int,
         minimum_coverage: float | None = None,
     ) -> dict[str, Any]:
+        """Compare metadata and coverage for two to five known locations."""
         unique_ids = list(dict.fromkeys(location_ids))
         if not 2 <= len(unique_ids) <= MAX_COMPARISON_LOCATIONS:
             raise PolicyError(
@@ -543,6 +574,7 @@ class OpenAQService:
         iso: str | None = None,
         monitor: bool | None = None,
     ) -> dict[str, Any]:
+        """Summarize bounded country or in-country availability for a parameter."""
         if iso is None:
             payload, cache_hit = self.api.list_countries(
                 parameters_id=parameter_id,
@@ -612,6 +644,7 @@ class OpenAQService:
 
 
 def error_response(error: Exception) -> dict[str, Any]:
+    """Convert policy and upstream exceptions into a stable tool envelope."""
     if isinstance(error, PolicyError):
         detail = error.as_dict()
     else:

@@ -42,7 +42,7 @@ idempotent: another `run_query` call returns the saved result.
 | Inline measurement rows | 500 |
 | Planned locations | 100 |
 | Resolved sensors per job | 500 |
-| API requests per job | 1,000 |
+| Uncached API requests per job | 50 |
 | Raw file-backed interval | 10 years |
 | Archive objects per job | 5,000 |
 | Archive compressed bytes per job | 1 GiB |
@@ -57,6 +57,10 @@ idempotent: another `run_query` call returns the saved result.
 These safeguards belong to this project. OpenAQ may publish different platform
 limits. Deployers should review both sets of limits and choose a lower local
 budget when several users share one API key or result volume.
+
+The 50-request job ceiling preserves capacity for other users and unrelated
+work on the same key. Cached responses do not count as upstream requests.
+Archive-backed work has separate object and byte budgets.
 
 ## Operational guidance
 

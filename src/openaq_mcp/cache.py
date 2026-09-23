@@ -1,3 +1,5 @@
+"""Thread-safe SQLite caching for equivalent OpenAQ API responses."""
+
 from __future__ import annotations
 
 import json
@@ -11,6 +13,7 @@ from typing import Any
 
 
 def default_cache_path() -> Path:
+    """Return the configured cache path or the default user-cache path."""
     configured = os.getenv("OPENAQ_MCP_CACHE_PATH")
     if configured:
         return Path(configured).expanduser()
@@ -18,7 +21,10 @@ def default_cache_path() -> Path:
 
 
 class ResponseCache:
+    """Store JSON API responses with explicit expiration timestamps."""
+
     def __init__(self, path: Path | None = None) -> None:
+        """Open or create the cache database and response table."""
         self.path = path or default_cache_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -38,6 +44,7 @@ class ResponseCache:
         return sqlite3.connect(self.path, timeout=5)
 
     def get(self, key: str, now: datetime | None = None) -> dict[str, Any] | None:
+        """Return a live cached response and remove it after expiration."""
         current = now or datetime.now(UTC)
         with self._lock, self._connect() as connection:
             row = connection.execute(
@@ -58,6 +65,7 @@ class ResponseCache:
         ttl: timedelta,
         now: datetime | None = None,
     ) -> None:
+        """Insert or replace a JSON response with the requested time to live."""
         created_at = now or datetime.now(UTC)
         expires_at = created_at + ttl
         payload = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -80,6 +88,11 @@ class ResponseCache:
         ttl: timedelta,
         loader: Callable[[], dict[str, Any]],
     ) -> tuple[dict[str, Any], bool]:
+        """Return a cached value or load and store it.
+
+        The Boolean is true for a cache hit. Callers use it to report actual
+        upstream request counts.
+        """
         cached = self.get(key)
         if cached is not None:
             return cached, True

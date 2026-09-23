@@ -32,7 +32,7 @@ openaq-mcp = "openaq_mcp.server:main"
 packages = ["src/openaq_mcp"]
 
 [tool.pytest.ini_options]
-addopts = "-q --cov=openaq_mcp --cov-report=term-missing --cov-fail-under=75"
+addopts = "-q --cov=openaq_mcp --cov-report=term-missing --cov-fail-under=100"
 testpaths = ["tests"]
 
 [tool.ruff]

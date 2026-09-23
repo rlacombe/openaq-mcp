@@ -1,3 +1,5 @@
+"""Local stdio MCP transport for the guarded OpenAQ service."""
+
 from __future__ import annotations
 
 import atexit
@@ -12,20 +14,21 @@ from .openaq_adapter import OpenAQAdapter
 from .service import OpenAQService, error_response
 
 INSTRUCTIONS = (
-    "Discover locations before requesting measurements. Use plan_query for work spanning several "
-    "locations or sensors, inspect its cost estimate, then pass its plan ID to run_query. "
-    "Single-series requests require one location, one sensor, timezone-aware timestamps, and an "
-    "explicit resolution. "
-    "Inspect sensor coverage before large queries. Start small, reuse cached results, preserve "
-    "attribution, and narrow "
-    "rejected queries instead of repeating them. The server chooses the API or public archive "
-    "while preserving the requested scientific resolution."
+    "Resolve parameters and discover locations before requesting measurements. Inspect sensor "
+    "coverage, then choose the coarsest resolution that answers the question. Use get_measurements "
+    "for one small sensor series. Use plan_query for several locations, several sensors, complete "
+    "exports, or results likely to exceed 500 rows; inspect its estimate before calling run_query "
+    "once. Revisit saved work with inspect_result. Do not poll get_latest for history or repeat a "
+    "rejected call unchanged. Read warnings, truncation, provenance, and usage in every response. "
+    "Preserve units and attribution. The server selects the API or public archive while preserving "
+    "the requested scientific resolution."
 )
 
 _service: OpenAQService | None = None
 
 
 def get_service() -> OpenAQService:
+    """Return the process-wide service, creating it lazily."""
     global _service
     if _service is None:
         _service = OpenAQService(OpenAQAdapter(ResponseCache()), ArchiveClient())
@@ -33,6 +36,7 @@ def get_service() -> OpenAQService:
 
 
 def close_service() -> None:
+    """Close and clear the process-wide service."""
     global _service
     if _service is not None:
         _service.close()
@@ -51,6 +55,7 @@ async def _call(method: str, **arguments: Any) -> dict[str, Any]:
 
 
 def create_server() -> Any:
+    """Create the MCP server and register its guarded task-level tools."""
     # Imported here so policy and service tests do not need to initialize MCP.
     from mcp.server.mcpserver import MCPServer
     from mcp.types import ToolAnnotations
@@ -79,6 +84,7 @@ def create_server() -> Any:
         datetime_to: str,
         resolution: str,
     ) -> dict[str, Any]:
+        """Plan bounded work across locations and matching sensors."""
         return await _call(
             "plan_query",
             location_ids=location_ids,
@@ -104,6 +110,7 @@ def create_server() -> Any:
         ),
     )
     async def run_query(plan_id: str) -> dict[str, Any]:
+        """Execute a saved query plan and return its local result metadata."""
         return await _call("run_query", plan_id=plan_id)
 
     @server.tool(
@@ -121,6 +128,7 @@ def create_server() -> Any:
         ),
     )
     async def inspect_result(result_id: str) -> dict[str, Any]:
+        """Inspect saved plan or result metadata without upstream work."""
         return await _call("inspect_result", result_id=result_id)
 
     @server.tool(
@@ -148,6 +156,7 @@ def create_server() -> Any:
         monitor: bool | None = None,
         limit: int = 25,
     ) -> dict[str, Any]:
+        """Discover locations through one bounded geographic selector."""
         return await _call(
             "find_locations",
             iso=iso,
@@ -175,6 +184,7 @@ def create_server() -> Any:
         ),
     )
     async def get_latest(location_id: int) -> dict[str, Any]:
+        """Return the latest values for a known location."""
         return await _call("get_latest", location_id=location_id)
 
     @server.tool(
@@ -193,6 +203,7 @@ def create_server() -> Any:
         ),
     )
     async def inspect_sensor(location_id: int, sensor_id: int) -> dict[str, Any]:
+        """Inspect coverage and metadata for a location sensor."""
         return await _call("inspect_sensor", location_id=location_id, sensor_id=sensor_id)
 
     @server.tool(
@@ -221,6 +232,7 @@ def create_server() -> Any:
         resolution: str,
         max_results: int = 500,
     ) -> dict[str, Any]:
+        """Retrieve one bounded sensor series at an explicit resolution."""
         return await _call(
             "get_measurements",
             location_id=location_id,
@@ -253,6 +265,7 @@ def create_server() -> Any:
         datetime_to: str,
         group_by: str,
     ) -> dict[str, Any]:
+        """Return one bounded OpenAQ server-side temporal profile."""
         return await _call(
             "summarize_measurements",
             location_id=location_id,
@@ -281,6 +294,7 @@ def create_server() -> Any:
         parameter_type: str | None = None,
         limit: int = 10,
     ) -> dict[str, Any]:
+        """Resolve a human parameter name to OpenAQ catalog entries."""
         return await _call(
             "resolve_parameter",
             query=query,
@@ -307,6 +321,7 @@ def create_server() -> Any:
         parameter_id: int,
         minimum_coverage: float | None = None,
     ) -> dict[str, Any]:
+        """Compare bounded metadata and coverage across known locations."""
         return await _call(
             "compare_locations",
             location_ids=location_ids,
@@ -334,6 +349,7 @@ def create_server() -> Any:
         iso: str | None = None,
         monitor: bool | None = None,
     ) -> dict[str, Any]:
+        """Summarize bounded geographic availability for one parameter."""
         return await _call(
             "summarize_available_data",
             parameter_id=parameter_id,
@@ -345,6 +361,7 @@ def create_server() -> Any:
 
 
 def main() -> None:
+    """Run the OpenAQ MCP server over standard input and output."""
     create_server().run(transport="stdio")
 
 

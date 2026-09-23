@@ -10,6 +10,11 @@ and a resolution. It reads cached location metadata, selects every matching
 sensor, divides the interval into backend segments, applies the job budgets,
 and saves a JSON plan. Planning does not download measurements.
 
+One job may make at most 50 uncached API requests. Location metadata used
+during planning and measurement pages used during execution share that budget
+estimate. This ceiling preserves headroom on an API key shared with other work.
+Completed result usage includes both planning and execution requests.
+
 `run_query` accepts the returned plan ID. It paginates API resources and writes
 matching rows to a CSV file. Historical archive objects are listed and checked
 against the byte budget before download. One archive object serves all matching

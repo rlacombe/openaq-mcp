@@ -1,3 +1,5 @@
+"""Cached, serialized access to the official synchronous OpenAQ Python SDK."""
+
 from __future__ import annotations
 
 import json
@@ -37,6 +39,7 @@ class OpenAQAdapter:
 
     @property
     def client(self) -> OpenAQ:
+        """Create the official SDK client lazily after environment setup."""
         if self._client is None:
             # openaq 0.7 raises RateLimitError before sending another request.
             # It never sleeps, which keeps MCP tool latency bounded.
@@ -44,6 +47,7 @@ class OpenAQAdapter:
         return self._client
 
     def close(self) -> None:
+        """Close the SDK client if this adapter initialized it."""
         if self._client is not None:
             self._client.close()
 
@@ -53,7 +57,10 @@ class OpenAQAdapter:
         ttl: timedelta,
         request: Callable[[], Any],
     ) -> tuple[dict[str, Any], bool]:
+        """Serialize a cache miss and return the response plus hit state."""
+
         def load() -> dict[str, Any]:
+            """Run one SDK request while holding the adapter request lock."""
             with self._request_lock:
                 return _to_dict(request())
 
@@ -70,6 +77,8 @@ class OpenAQAdapter:
         monitor: bool | None,
         limit: int,
     ) -> tuple[dict[str, Any], bool]:
+        """Find a bounded first page of locations matching one geography."""
+
         arguments = {
             "iso": iso,
             "bbox": bbox,
@@ -88,6 +97,7 @@ class OpenAQAdapter:
         )
 
     def get_location(self, location_id: int) -> tuple[dict[str, Any], bool]:
+        """Return one location and its sensors, cached for 24 hours."""
         return self._cached(
             f"location:{location_id}",
             LOCATION_TTL,
@@ -95,6 +105,7 @@ class OpenAQAdapter:
         )
 
     def get_latest(self, location_id: int) -> tuple[dict[str, Any], bool]:
+        """Return the latest values for a location, cached for five minutes."""
         return self._cached(
             f"latest:{location_id}",
             LATEST_TTL,
@@ -102,6 +113,7 @@ class OpenAQAdapter:
         )
 
     def get_sensor(self, sensor_id: int) -> tuple[dict[str, Any], bool]:
+        """Return sensor metadata and coverage, cached for 24 hours."""
         return self._cached(
             f"sensor:{sensor_id}",
             LOCATION_TTL,
@@ -109,6 +121,7 @@ class OpenAQAdapter:
         )
 
     def list_parameters(self, parameter_type: str | None = None) -> tuple[dict[str, Any], bool]:
+        """Return the parameter catalog, cached for seven days."""
         arguments = {
             "parameter_type": parameter_type,
             "limit": 1000,
@@ -124,6 +137,7 @@ class OpenAQAdapter:
         )
 
     def list_countries(self, *, parameters_id: int, limit: int) -> tuple[dict[str, Any], bool]:
+        """Return countries reporting a parameter, cached for seven days."""
         arguments = {
             "parameters_id": parameters_id,
             "limit": limit,
@@ -149,6 +163,7 @@ class OpenAQAdapter:
         limit: int,
         page: int = 1,
     ) -> tuple[dict[str, Any], bool]:
+        """Return one cached page from a raw or aggregate measurement resource."""
         arguments: dict[str, Any] = {
             "sensors_id": sensor_id,
             "data": data,

@@ -75,7 +75,7 @@ def test_plan_run_and_inspect_file_backed_api_query(tmp_path: Path) -> None:
     output = Path(completed["data"]["output"]["path"])
     assert output.is_file()
     assert completed["data"]["output"]["rows"] == 2
-    assert completed["usage"]["api_requests"] == 2
+    assert completed["usage"]["api_requests"] == 4
     assert len(api.measurement_calls) == 2
 
     inspected = jobs.inspect_result(result_id=plan["plan_id"])
@@ -106,6 +106,19 @@ def test_plan_rejects_more_than_500_sensors(tmp_path: Path) -> None:
             resolution="day",
         )
     assert caught.value.code == "BULK_SENSOR_LIMIT_EXCEEDED"
+
+
+def test_plan_rejects_api_work_above_shared_job_budget(tmp_path: Path) -> None:
+    jobs = QueryJobs(FakeAPI(), FakeArchive(), ResultStore(tmp_path))  # type: ignore[arg-type]
+    with pytest.raises(PolicyError) as caught:
+        jobs.plan_query(
+            location_ids=list(range(1, 27)),
+            parameter_id=2,
+            datetime_from="2024-01-01T00:00:00Z",
+            datetime_to="2024-01-02T00:00:00Z",
+            resolution="day",
+        )
+    assert caught.value.code == "BULK_API_BUDGET_EXCEEDED"
 
 
 def test_result_store_rejects_path_traversal(tmp_path: Path) -> None:

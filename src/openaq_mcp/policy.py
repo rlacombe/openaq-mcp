@@ -1,3 +1,5 @@
+"""Central limits, validation, and API/archive routing policy."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,7 +19,8 @@ MAX_SUMMARY_INTERVAL = timedelta(days=366)
 MAX_BULK_LOCATIONS = 100
 MAX_BULK_SENSORS = 500
 MAX_BULK_INTERVAL = timedelta(days=10 * 366)
-MAX_BULK_API_REQUESTS = 1000
+# Preserve headroom for other OpenAQ users and unrelated work on the same key.
+MAX_BULK_API_REQUESTS = 50
 DEFAULT_BULK_ARCHIVE_BYTES = 1024 * 1024 * 1024
 MAX_BULK_ARCHIVE_BYTES = 5 * 1024 * 1024 * 1024
 MAX_BULK_ARCHIVE_OBJECTS = 5000
@@ -30,6 +33,8 @@ MAX_RESOLUTION_INTERVAL = {
 
 
 class Resolution(StrEnum):
+    """Scientific resolutions exposed by measurement tools."""
+
     RAW = "raw"
     HOUR = "hour"
     DAY = "day"
@@ -38,17 +43,23 @@ class Resolution(StrEnum):
 
 
 class SummaryGroup(StrEnum):
+    """Server-side temporal groupings supported by OpenAQ."""
+
     HOUR_OF_DAY = "hour_of_day"
     DAY_OF_WEEK = "day_of_week"
     MONTH_OF_YEAR = "month_of_year"
 
 
 class Backend(StrEnum):
+    """Upstream data sources selected by the routing policy."""
+
     API = "openaq-api"
     ARCHIVE = "openaq-s3-archive"
 
 
 class PolicyError(ValueError):
+    """A structured request rejection with agent-readable recovery guidance."""
+
     def __init__(
         self,
         code: str,
@@ -63,6 +74,7 @@ class PolicyError(ValueError):
         self.suggestions = suggestions or []
 
     def as_dict(self) -> dict[str, object]:
+        """Serialize the rejection for a tool response."""
         return {
             "code": self.code,
             "message": self.message,
@@ -74,6 +86,8 @@ class PolicyError(ValueError):
 
 @dataclass(frozen=True)
 class MeasurementPlan:
+    """Routing decision for a bounded inline measurement query."""
+
     backend: Backend
     start: datetime
     end: datetime
@@ -83,6 +97,8 @@ class MeasurementPlan:
 
 @dataclass(frozen=True)
 class BulkSegment:
+    """One contiguous backend segment of a file-backed query."""
+
     backend: Backend
     start: datetime
     end: datetime
@@ -90,6 +106,8 @@ class BulkSegment:
 
 @dataclass(frozen=True)
 class BulkPlanWindow:
+    """Validated interval, resolution, and route for a file-backed query."""
+
     start: datetime
     end: datetime
     resolution: Resolution
@@ -97,6 +115,7 @@ class BulkPlanWindow:
 
 
 def parse_timestamp(value: str, field: str) -> datetime:
+    """Parse a timezone-aware ISO 8601 value and normalize it to UTC."""
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
@@ -122,6 +141,7 @@ def plan_measurement_query(
     max_results: int,
     now: datetime | None = None,
 ) -> MeasurementPlan:
+    """Validate and route a bounded single-sensor inline query."""
     start = parse_timestamp(datetime_from, "datetime_from")
     end = parse_timestamp(datetime_to, "datetime_to")
     if start >= end:
@@ -260,6 +280,7 @@ def validate_summary_query(
     datetime_to: str,
     group_by: str,
 ) -> tuple[datetime, datetime, SummaryGroup]:
+    """Validate a bounded server-side temporal summary request."""
     start = parse_timestamp(datetime_from, "datetime_from")
     end = parse_timestamp(datetime_to, "datetime_to")
     if start >= end:

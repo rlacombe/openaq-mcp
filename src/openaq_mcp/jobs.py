@@ -1,3 +1,5 @@
+"""Persistent, budgeted multi-location query planning and execution."""
+
 from __future__ import annotations
 
 import csv
@@ -73,6 +75,7 @@ class ResultStore:
     """Persistent plans and result metadata in one administrator-controlled directory."""
 
     def __init__(self, root: Path | None = None) -> None:
+        """Create the managed directory used for plans and CSV results."""
         self.root = (root or _result_root()).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -83,12 +86,14 @@ class ResultStore:
         return self.root / f"{result_id}{suffix}"
 
     def create_plan(self, plan: dict[str, Any]) -> dict[str, Any]:
+        """Assign an opaque ID, mark a plan ready, and persist it."""
         plan_id = uuid.uuid4().hex
         stored = {**plan, "plan_id": plan_id, "status": "planned"}
         self.write_metadata(plan_id, stored)
         return stored
 
     def read_metadata(self, result_id: str) -> dict[str, Any]:
+        """Read saved plan or result metadata by its validated opaque ID."""
         path = self._path(result_id, ".json")
         if not path.exists():
             raise PolicyError(
@@ -97,6 +102,7 @@ class ResultStore:
         return json.loads(path.read_text(encoding="utf-8"))
 
     def write_metadata(self, result_id: str, value: dict[str, Any]) -> None:
+        """Atomically replace one plan or result metadata document."""
         path = self._path(result_id, ".json")
         temporary = self._path(result_id, ".json.tmp")
         with self._lock:
@@ -104,16 +110,20 @@ class ResultStore:
             temporary.replace(path)
 
     def output_path(self, result_id: str) -> Path:
+        """Return the managed CSV path for a validated result ID."""
         return self._path(result_id, ".csv")
 
 
 class QueryJobs:
+    """Plan and run multi-location queries under one shared resource budget."""
+
     def __init__(
         self,
         api: OpenAQAdapter,
         archive: ArchiveClient,
         store: ResultStore | None = None,
     ) -> None:
+        """Bind the cached API, public archive, and persistent result store."""
         self.api = api
         self.archive = archive
         self.store = store or ResultStore()
@@ -127,6 +137,12 @@ class QueryJobs:
         datetime_to: str,
         resolution: str,
     ) -> dict[str, Any]:
+        """Resolve sensors, route the interval, estimate work, and save a plan.
+
+        Planning fetches location metadata but no measurements. Agents should
+        inspect the returned estimates and warnings before calling
+        :meth:`run_query`.
+        """
         unique_locations = list(dict.fromkeys(location_ids))
         if not 1 <= len(unique_locations) <= MAX_BULK_LOCATIONS:
             raise PolicyError(
@@ -184,7 +200,7 @@ class QueryJobs:
         if api_requests + api_measurement_requests > MAX_BULK_API_REQUESTS:
             raise PolicyError(
                 "BULK_API_BUDGET_EXCEEDED",
-                "The estimated API work exceeds the 1,000-request job budget.",
+                f"The estimated API work exceeds the {MAX_BULK_API_REQUESTS}-request job budget.",
                 f"estimated API requests <= {MAX_BULK_API_REQUESTS}",
             )
         archive_days = sum(
@@ -226,6 +242,7 @@ class QueryJobs:
                     "archive_objects_upper_bound": archive_objects,
                     "archive_bytes_ceiling": _archive_budget(),
                 },
+                "planning_usage": {"api_requests": api_requests},
                 "warnings": [
                     "Archive byte size is checked from S3 manifests during execution.",
                     "API row counts are estimates; execution stops at the shared request budget.",
@@ -251,6 +268,12 @@ class QueryJobs:
         return total
 
     def run_query(self, *, plan_id: str) -> dict[str, Any]:
+        """Execute one saved plan and write its measurements to managed CSV.
+
+        API request, archive-object, and compressed-byte limits apply across
+        the entire job. A completed plan is idempotent and returns its saved
+        result on subsequent calls.
+        """
         plan = self.store.read_metadata(plan_id)
         if plan.get("status") == "complete":
             return self._response(plan)
@@ -260,7 +283,11 @@ class QueryJobs:
             )
         output = self.store.output_path(plan_id)
         partial = output.with_suffix(".csv.tmp")
-        usage = {"api_requests": 0, "archive_objects": 0, "bytes": 0}
+        usage = {
+            "api_requests": int((plan.get("planning_usage") or {}).get("api_requests", 0)),
+            "archive_objects": 0,
+            "bytes": 0,
+        }
         row_count = 0
         archive_budget = int(plan["estimate"]["archive_bytes_ceiling"])
         resolution = Resolution(plan["query"]["resolution"])
@@ -270,6 +297,7 @@ class QueryJobs:
                 writer.writeheader()
 
                 def emit(row: dict[str, Any], source: str) -> None:
+                    """Normalize and append one upstream row to the result CSV."""
                     nonlocal row_count
                     coordinates = row.get("coordinates") or {}
                     date = row.get("datetime") or row.get("date") or {}
@@ -328,7 +356,8 @@ class QueryJobs:
                                     if usage["api_requests"] >= MAX_BULK_API_REQUESTS:
                                         raise PolicyError(
                                             "BULK_API_BUDGET_EXCEEDED",
-                                            "Execution reached the 1,000-request API budget.",
+                                            "Execution reached the "
+                                            f"{MAX_BULK_API_REQUESTS}-request API budget.",
                                             f"API requests <= {MAX_BULK_API_REQUESTS}",
                                         )
                                     data_name = {
@@ -377,6 +406,7 @@ class QueryJobs:
         return self._response(complete, **usage)
 
     def inspect_result(self, *, result_id: str) -> dict[str, Any]:
+        """Return saved plan or result state without repeating upstream work."""
         return self._response(self.store.read_metadata(result_id))
 
     @staticmethod

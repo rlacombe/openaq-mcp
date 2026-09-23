@@ -48,16 +48,26 @@ researchers the same protections when they work without an agent.
 
 ## Why responsible access matters
 
-OpenAQ's data commons spans years of observations from many upstream providers.
-An agent can generate repeated requests much faster than a person. The server
-makes the efficient path easy: discover first, inspect cost, cache metadata,
-use server-side aggregates, route suitable history to the public archive, and
-keep large results out of chat context. These safeguards help OpenAQ serve more
-researchers and developers from the same nonprofit infrastructure.
+OpenAQ maintains a global air-quality data commons built from years of
+observations contributed by many providers. Agents can issue repeated requests
+far faster than human users, placing disproportionate load on this shared
+nonprofit infrastructure. This server guides them toward efficient access:
+discover and inspect before downloading, reuse cached metadata, prefer
+server-side aggregates, route historical bulk data to the public archive, and
+keep large results outside model context. These safeguards preserve capacity
+for researchers and developers across the OpenAQ community.
 
 Agents should use this MCP and follow its
 [responsible-use rules](docs/responsible-use.md) when accessing the OpenAQ API
 and public archive.
+
+## Guidance for agents
+
+Start with the [agent guide](docs/agent-guide.md). It gives a decision table,
+the default discovery-to-analysis sequence, and examples for handling
+truncation or policy errors. [The tool reference](docs/tools.md) explains every
+tool and the shared response envelope. Repository-aware coding agents should
+also read [`AGENTS.md`](AGENTS.md) before changing safeguards or adding tools.
 
 ## Capabilities
 
@@ -156,8 +166,16 @@ LIVE_OPENAQ_TESTS=1 uv run pytest --no-cov tests/test_live_archive.py
 LIVE_OPENAQ_API_TESTS=1 OPENAQ_API_KEY=... uv run pytest --no-cov tests/test_live_api.py
 ```
 
-See [the testing guide](tests/README.md) and
-[package architecture](src/openaq_mcp/README.md).
+The deterministic suite enforces 100% statement coverage across the package.
+
+Documentation:
+
+- [Agent guide](docs/agent-guide.md)
+- [Tool reference](docs/tools.md)
+- [Responsible-use rules](docs/responsible-use.md)
+- [Planned query jobs](docs/query-jobs.md)
+- [Package architecture](src/openaq_mcp/README.md)
+- [Testing guide](tests/README.md)
 
 ## Data attribution
 

@@ -60,9 +60,7 @@ async def test_small_live_api_workflow(monkeypatch: pytest.MonkeyPatch, tmp_path
             assert plan["status"] == "ok"
             assert plan["data"]["estimate"]["sensors"] >= 1
 
-            run_result = await client.call_tool(
-                "run_query", {"plan_id": plan["data"]["plan_id"]}
-            )
+            run_result = await client.call_tool("run_query", {"plan_id": plan["data"]["plan_id"]})
             completed = run_result.structured_content
             assert completed["status"] == "ok"
             assert completed["data"]["status"] == "complete"

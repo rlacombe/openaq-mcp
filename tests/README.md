@@ -1,7 +1,7 @@
 # Tests
 
 Run the deterministic suite with `uv run pytest`. It uses fake SDK and archive
-clients, enforces at least 75% statement coverage, and makes no network calls.
+clients, enforces 100% statement coverage, and makes no network calls.
 Run `uv run ruff check .` for lint checks.
 
 The two live smoke tests are opt-in:

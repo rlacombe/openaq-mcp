@@ -42,6 +42,8 @@ def test_manifest_lists_each_overlapping_local_month() -> None:
 def test_archive_download_is_shared_across_requested_sensors() -> None:
     csv_data = (
         "location_id,sensors_id,location,datetime,lat,lon,parameter,units,value\n"
+        "1,10,Alpha,,1,2,pm25,ug/m3,1\n"
+        "1,10,Alpha,2023-12-01T00:00:00Z,1,2,pm25,ug/m3,2\n"
         "1,10,Alpha,2024-01-01T00:00:00Z,1,2,pm25,ug/m3,3\n"
         "1,11,Alpha,2024-01-01T01:00:00Z,1,2,pm10,ug/m3,4\n"
         "1,12,Alpha,2024-01-01T02:00:00Z,1,2,no2,ug/m3,5\n"

@@ -1,3 +1,5 @@
+"""Bounded, credential-free access to the OpenAQ public S3 archive."""
+
 from __future__ import annotations
 
 import csv
@@ -22,16 +24,22 @@ ARCHIVE_DATE = re.compile(r"-(\d{8})\.csv\.gz$")
 
 @dataclass(frozen=True)
 class ArchiveObject:
+    """One compressed daily object listed in the public archive."""
+
     key: str
     size: int
 
 
 class ArchiveClient:
+    """List and read public archive objects while enforcing byte and object caps."""
+
     def __init__(self, client: httpx.Client | None = None) -> None:
+        """Create a client, optionally reusing an injected HTTP client for tests."""
         self.client = client or httpx.Client(timeout=30, follow_redirects=True)
         self._owns_client = client is None
 
     def close(self) -> None:
+        """Close the internally owned HTTP client."""
         if self._owns_client:
             self.client.close()
 
@@ -68,6 +76,11 @@ class ArchiveClient:
         max_objects: int = MAX_ARCHIVE_OBJECTS,
         max_bytes: int = MAX_ARCHIVE_BYTES,
     ) -> list[ArchiveObject]:
+        """Return daily objects overlapping a UTC interval in local time.
+
+        The archive partitions records by each location's local calendar date.
+        The complete manifest is checked before any object is downloaded.
+        """
         local_zone = ZoneInfo(timezone)
         local_start = start.astimezone(local_zone)
         local_end = end.astimezone(local_zone)
@@ -112,7 +125,12 @@ class ArchiveClient:
         end: datetime,
         emit: Any,
     ) -> tuple[int, int, int]:
-        """Download each archive object once and emit matching rows incrementally."""
+        """Download each object once and emit rows for all requested sensors.
+
+        Returns compressed bytes downloaded, objects downloaded, and rows
+        emitted. The callback lets jobs write rows without retaining the full
+        result table in memory.
+        """
         bytes_downloaded = 0
         objects_downloaded = 0
         rows_emitted = 0
@@ -160,6 +178,11 @@ class ArchiveClient:
         end: datetime,
         max_results: int,
     ) -> tuple[list[dict[str, Any]], int, int, bool]:
+        """Return a bounded inline series for one sensor from a checked manifest.
+
+        The tuple contains rows, compressed bytes, downloaded object count, and
+        a truncation flag. Multi-sensor jobs use `measurements_for_sensors`.
+        """
         rows: list[dict[str, Any]] = []
         bytes_downloaded = 0
         objects_downloaded = 0
