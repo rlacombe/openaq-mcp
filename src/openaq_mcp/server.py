@@ -31,7 +31,8 @@ def get_service() -> OpenAQService:
     """Return the process-wide service, creating it lazily."""
     global _service
     if _service is None:
-        _service = OpenAQService(OpenAQAdapter(ResponseCache()), ArchiveClient())
+        cache = ResponseCache()
+        _service = OpenAQService(OpenAQAdapter(cache), ArchiveClient(cache=cache))
     return _service
 
 
@@ -117,7 +118,8 @@ def create_server() -> Any:
         name="inspect_result",
         description=(
             "Inspect a saved query plan or completed result by ID. Returns its status, query, "
-            "targets, budgets, provenance, usage, and local output path without rerunning it."
+            "targets, budgets, provenance, usage, summary statistics, and local output path "
+            "without rerunning it. Pass sample_limit (1 to 200) to preview completed CSV rows."
         ),
         annotations=ToolAnnotations(
             title="Inspect an OpenAQ query result",
@@ -127,16 +129,16 @@ def create_server() -> Any:
             openWorldHint=False,
         ),
     )
-    async def inspect_result(result_id: str) -> dict[str, Any]:
+    async def inspect_result(result_id: str, sample_limit: int = 0) -> dict[str, Any]:
         """Inspect saved plan or result metadata without upstream work."""
-        return await _call("inspect_result", result_id=result_id)
+        return await _call("inspect_result", result_id=result_id, sample_limit=sample_limit)
 
     @server.tool(
         name="find_locations",
         description=(
             "Find OpenAQ monitoring locations and sensor IDs. Use this before requesting readings. "
             "Provide exactly one geography: a two-letter country code, a bounding box, or a point "
-            "and radius. Results are capped at 100."
+            "and radius up to 25,000 meters (25 km). Results are capped at 100."
         ),
         annotations=ToolAnnotations(
             title="Find OpenAQ locations",

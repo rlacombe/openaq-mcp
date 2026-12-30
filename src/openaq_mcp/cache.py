@@ -82,6 +82,15 @@ class ResponseCache:
                 (key, payload, created_at.isoformat(), expires_at.isoformat()),
             )
 
+    def prune_expired(self, now: datetime | None = None) -> int:
+        """Delete expired cache entries and return the number of rows removed."""
+        current = now or datetime.now(UTC)
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM responses WHERE expires_at <= ?", (current.isoformat(),)
+            )
+            return cursor.rowcount
+
     def get_or_set(
         self,
         key: str,

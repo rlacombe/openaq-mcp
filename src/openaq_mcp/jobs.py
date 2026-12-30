@@ -9,19 +9,21 @@ import os
 import re
 import threading
 import uuid
-from datetime import datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from .archive import ArchiveClient
 from .openaq_adapter import OpenAQAdapter
 from .policy import (
+    ARCHIVE_FRESHNESS,
     DEFAULT_BULK_ARCHIVE_BYTES,
     MAX_BULK_API_REQUESTS,
     MAX_BULK_ARCHIVE_BYTES,
     MAX_BULK_ARCHIVE_OBJECTS,
     MAX_BULK_LOCATIONS,
     MAX_BULK_SENSORS,
+    MAX_RESULT_SAMPLE_ROWS,
     Backend,
     PolicyError,
     Resolution,
@@ -50,6 +52,60 @@ def _results(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _iso(value: datetime) -> str:
     return value.isoformat().replace("+00:00", "Z")
+
+
+def _parse_utc(value: Any) -> datetime | None:
+    """Parse an OpenAQ timestamp dict or ISO string into UTC."""
+    if isinstance(value, dict):
+        value = value.get("utc") or value.get("local")
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def _row_timestamp(row: dict[str, Any]) -> str | None:
+    """Extract a UTC or local timestamp string from API v3 or archive rows."""
+    period = row.get("period")
+    if isinstance(period, dict):
+        dt_from = period.get("datetimeFrom") or period.get("datetime_from")
+        if isinstance(dt_from, dict):
+            value = dt_from.get("utc") or dt_from.get("local")
+            if value:
+                return str(value)
+        elif isinstance(dt_from, str) and dt_from:
+            return dt_from
+    dt_value = row.get("datetime") or row.get("date")
+    if isinstance(dt_value, dict):
+        value = dt_value.get("utc") or dt_value.get("local")
+        return str(value) if value else None
+    return str(dt_value) if dt_value else None
+
+
+def _row_date(row: dict[str, Any]) -> date | None:
+    parsed = _parse_utc(_row_timestamp(row))
+    return parsed.date() if parsed is not None else None
+
+
+def _row_parameter_and_units(row: dict[str, Any]) -> tuple[Any, Any]:
+    parameter = row.get("parameter")
+    units = row.get("units")
+    if isinstance(parameter, dict):
+        units = units or parameter.get("units") or parameter.get("unit")
+        parameter = parameter.get("name")
+    return parameter, units
+
+
+def _location_overlaps(location: dict[str, Any], start: datetime, end: datetime) -> bool:
+    """Return False when location catalog timestamps prove zero overlap with [start, end)."""
+    first = _parse_utc(location.get("datetimeFirst") or location.get("datetime_first"))
+    last = _parse_utc(location.get("datetimeLast") or location.get("datetime_last"))
+    if first is not None and first >= end:
+        return False
+    return not (last is not None and last < start)
 
 
 def _result_root() -> Path:
@@ -113,6 +169,21 @@ class ResultStore:
         """Return the managed CSV path for a validated result ID."""
         return self._path(result_id, ".csv")
 
+    def sample_rows(self, result_id: str, limit: int) -> tuple[list[dict[str, str]], bool]:
+        """Read up to ``limit`` rows from a completed CSV result safely."""
+        path = self.output_path(result_id)
+        if not path.exists():
+            return [], False
+        rows: list[dict[str, str]] = []
+        truncated = False
+        with path.open("r", encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                if len(rows) >= limit:
+                    truncated = True
+                    break
+                rows.append(dict(row))
+        return rows, truncated
+
 
 class QueryJobs:
     """Plan and run multi-location queries under one shared resource budget."""
@@ -139,9 +210,9 @@ class QueryJobs:
     ) -> dict[str, Any]:
         """Resolve sensors, route the interval, estimate work, and save a plan.
 
-        Planning fetches location metadata but no measurements. Agents should
-        inspect the returned estimates and warnings before calling
-        :meth:`run_query`.
+        Planning fetches location metadata but no measurements. Locations whose
+        catalog timestamps cannot overlap the requested interval are excluded
+        before execution so API and archive budgets are not wasted.
         """
         unique_locations = list(dict.fromkeys(location_ids))
         if not 1 <= len(unique_locations) <= MAX_BULK_LOCATIONS:
@@ -156,6 +227,7 @@ class QueryJobs:
             resolution=resolution,
         )
         targets: list[dict[str, Any]] = []
+        skipped_locations: list[dict[str, Any]] = []
         api_requests = 0
         for location_id in unique_locations:
             payload, cache_hit = self.api.get_location(location_id)
@@ -166,11 +238,32 @@ class QueryJobs:
                     "NOT_FOUND", f"Location {location_id} was not found.", "location exists"
                 )
             location = locations[0]
-            sensor_ids = [
-                sensor["id"]
+            if not _location_overlaps(location, window.start, window.end):
+                skipped_locations.append(
+                    {
+                        "location_id": location_id,
+                        "reason": "no_temporal_overlap",
+                        "datetime_first": location.get("datetimeFirst")
+                        or location.get("datetime_first"),
+                        "datetime_last": location.get("datetimeLast")
+                        or location.get("datetime_last"),
+                    }
+                )
+                continue
+            matching_sensors = [
+                sensor
                 for sensor in location.get("sensors") or []
                 if (sensor.get("parameter") or {}).get("id") == parameter_id
             ]
+            sensor_ids = [sensor["id"] for sensor in matching_sensors]
+            parameter_name = next(
+                (
+                    (sensor.get("parameter") or {}).get("name")
+                    for sensor in matching_sensors
+                    if (sensor.get("parameter") or {}).get("name")
+                ),
+                None,
+            )
             if sensor_ids:
                 targets.append(
                     {
@@ -178,6 +271,7 @@ class QueryJobs:
                         "location_name": location.get("name"),
                         "timezone": location.get("timezone"),
                         "sensor_ids": sensor_ids,
+                        "parameter_name": parameter_name,
                         "provider": location.get("provider"),
                         "licenses": location.get("licenses"),
                     }
@@ -186,8 +280,8 @@ class QueryJobs:
         if sensor_count == 0:
             raise PolicyError(
                 "NO_MATCHING_SENSORS",
-                f"The selected locations have no sensors for parameter {parameter_id}.",
-                "at least one matching sensor",
+                f"The selected locations have no overlapping sensors for parameter {parameter_id}.",
+                "at least one matching overlapping sensor",
             )
         if sensor_count > MAX_BULK_SENSORS:
             raise PolicyError(
@@ -216,6 +310,15 @@ class QueryJobs:
                 f"{MAX_BULK_ARCHIVE_OBJECTS}.",
                 f"estimated archive objects <= {MAX_BULK_ARCHIVE_OBJECTS}",
             )
+        warnings = [
+            "Archive byte size is checked from S3 manifests during execution.",
+            "API row counts are estimates; execution stops at the shared request budget.",
+        ]
+        if skipped_locations:
+            warnings.append(
+                f"Skipped {len(skipped_locations)} location(s) whose reported dates do not "
+                "overlap the requested interval."
+            )
         plan = self.store.create_plan(
             {
                 "query": {
@@ -226,6 +329,7 @@ class QueryJobs:
                     "resolution": window.resolution.value,
                 },
                 "targets": targets,
+                "skipped_locations": skipped_locations,
                 "segments": [
                     {
                         "backend": item.backend.value,
@@ -237,16 +341,14 @@ class QueryJobs:
                 "estimate": {
                     "locations_requested": len(unique_locations),
                     "locations_with_data": len(targets),
+                    "locations_skipped": len(skipped_locations),
                     "sensors": sensor_count,
                     "api_requests": api_requests + api_measurement_requests,
                     "archive_objects_upper_bound": archive_objects,
                     "archive_bytes_ceiling": _archive_budget(),
                 },
                 "planning_usage": {"api_requests": api_requests},
-                "warnings": [
-                    "Archive byte size is checked from S3 manifests during execution.",
-                    "API row counts are estimates; execution stops at the shared request budget.",
-                ],
+                "warnings": warnings,
             }
         )
         return self._response(plan, api_requests=api_requests)
@@ -266,6 +368,76 @@ class QueryJobs:
                 rows = math.ceil((segment.end - segment.start).total_seconds() / seconds_per_row)
                 total += max(1, math.ceil(rows / PAGE_SIZE)) * sensor_count
         return total
+
+    def _recover_daily_archive(
+        self,
+        *,
+        target: dict[str, Any],
+        start: datetime,
+        end: datetime,
+        observed_dates: set[date],
+        usage: dict[str, int],
+        archive_budget: int,
+        emit: Any,
+        warnings: list[str],
+        now: datetime | None = None,
+    ) -> None:
+        """Recover missing historical daily means from S3 when `/days` is sparse."""
+        if not hasattr(self.archive, "daily_means"):
+            return
+        timezone = target.get("timezone")
+        parameter_name = target.get("parameter_name")
+        if not timezone or not parameter_name:
+            return
+        current = (now or datetime.now(UTC)).astimezone(UTC)
+        archive_end = min(end, current - ARCHIVE_FRESHNESS)
+        if start >= archive_end:
+            return
+        expected_days = max(1, (archive_end.date() - start.date()).days)
+        if len(observed_dates) >= expected_days:
+            return
+        remaining_objects = MAX_BULK_ARCHIVE_OBJECTS - usage["archive_objects"]
+        remaining_bytes = archive_budget - usage["bytes"]
+        if remaining_objects <= 0 or remaining_bytes <= 0:
+            return
+        try:
+            manifest = self.archive.manifest(
+                location_id=target["location_id"],
+                timezone=timezone,
+                start=start,
+                end=archive_end,
+                max_objects=remaining_objects,
+                max_bytes=remaining_bytes,
+            )
+        except PolicyError as exc:
+            warnings.append(
+                f"Skipped S3 daily recovery for location {target['location_id']}: {exc.message}"
+            )
+            return
+        if not manifest:
+            return
+        daily_rows, downloaded, objects = self.archive.daily_means(
+            manifest=manifest,
+            sensor_ids=set(target["sensor_ids"]),
+            parameter_name=parameter_name,
+            start=start,
+            end=archive_end,
+            exclude_dates=observed_dates,
+        )
+        usage["bytes"] += downloaded
+        usage["archive_objects"] += objects
+        if daily_rows:
+            for row in daily_rows:
+                emit(row, Backend.ARCHIVE.value)
+            warnings.append(
+                f"Recovered {len(daily_rows)} missing historical daily mean(s) for location "
+                f"{target['location_id']} from the OpenAQ public S3 archive."
+            )
+        if getattr(self.archive, "last_matched_by_parameter", False):
+            warnings.append(
+                f"Archive rows for location {target['location_id']} were matched by pollutant "
+                "name because historical archive sensor IDs differed from current v3 sensor IDs."
+            )
 
     def run_query(self, *, plan_id: str) -> dict[str, Any]:
         """Execute one saved plan and write its measurements to managed CSV.
@@ -288,7 +460,15 @@ class QueryJobs:
             "archive_objects": 0,
             "bytes": 0,
         }
+        warnings = list(plan.get("warnings") or [])
         row_count = 0
+        value_count = 0
+        value_sum = 0.0
+        value_min: float | None = None
+        value_max: float | None = None
+        datetime_min: str | None = None
+        datetime_max: str | None = None
+        sources_seen: set[str] = set()
         archive_budget = int(plan["estimate"]["archive_bytes_ceiling"])
         resolution = Resolution(plan["query"]["resolution"])
         try:
@@ -298,25 +478,40 @@ class QueryJobs:
 
                 def emit(row: dict[str, Any], source: str) -> None:
                     """Normalize and append one upstream row to the result CSV."""
-                    nonlocal row_count
+                    nonlocal row_count, value_count, value_sum, value_min, value_max
+                    nonlocal datetime_min, datetime_max
                     coordinates = row.get("coordinates") or {}
-                    date = row.get("datetime") or row.get("date") or {}
-                    if isinstance(date, dict):
-                        date = date.get("utc") or date.get("local")
+                    timestamp = _row_timestamp(row)
+                    parameter, units = _row_parameter_and_units(row)
+                    raw_value = row.get("value")
                     writer.writerow(
                         {
                             "location_id": row.get("locationId") or row.get("locationsId"),
                             "sensor_id": row.get("sensorsId") or row.get("sensorId"),
-                            "datetime": date,
-                            "value": row.get("value"),
-                            "parameter": row.get("parameter"),
-                            "units": row.get("units"),
+                            "datetime": timestamp,
+                            "value": raw_value,
+                            "parameter": parameter,
+                            "units": units,
                             "latitude": coordinates.get("latitude"),
                             "longitude": coordinates.get("longitude"),
                             "source": source,
                         }
                     )
                     row_count += 1
+                    sources_seen.add(source)
+                    if timestamp:
+                        datetime_min = (
+                            timestamp if datetime_min is None else min(datetime_min, timestamp)
+                        )
+                        datetime_max = (
+                            timestamp if datetime_max is None else max(datetime_max, timestamp)
+                        )
+                    if isinstance(raw_value, int | float):
+                        numeric = float(raw_value)
+                        value_count += 1
+                        value_sum += numeric
+                        value_min = numeric if value_min is None else min(value_min, numeric)
+                        value_max = numeric if value_max is None else max(value_max, numeric)
 
                 for target in plan["targets"]:
                     sensors = set(target["sensor_ids"])
@@ -346,10 +541,18 @@ class QueryJobs:
                                 start=start,
                                 end=end,
                                 emit=lambda row: emit(row, Backend.ARCHIVE.value),
+                                parameter_name=target.get("parameter_name"),
                             )
                             usage["bytes"] += downloaded
                             usage["archive_objects"] += objects
+                            if getattr(self.archive, "last_matched_by_parameter", False):
+                                warnings.append(
+                                    f"Archive rows for location {target['location_id']} were "
+                                    "matched by pollutant name because historical archive sensor "
+                                    "IDs differed from current v3 sensor IDs."
+                                )
                         else:
+                            observed_dates: set[date] = set()
                             for sensor_id in sensors:
                                 page = 1
                                 while True:
@@ -384,30 +587,69 @@ class QueryJobs:
                                         row.setdefault("locationId", target["location_id"])
                                         row.setdefault("sensorsId", sensor_id)
                                         emit(row, Backend.API.value)
+                                        day = _row_date(row)
+                                        if day is not None:
+                                            observed_dates.add(day)
                                     found = (payload.get("meta") or {}).get("found")
                                     exhausted = found is not None and page * PAGE_SIZE >= found
                                     if len(rows) < PAGE_SIZE or exhausted:
                                         break
                                     page += 1
+                            if resolution is Resolution.DAY:
+                                self._recover_daily_archive(
+                                    target=target,
+                                    start=start,
+                                    end=end,
+                                    observed_dates=observed_dates,
+                                    usage=usage,
+                                    archive_budget=archive_budget,
+                                    emit=emit,
+                                    warnings=warnings,
+                                )
             partial.replace(output)
         except Exception:
             if partial.exists():
                 partial.unlink()
             raise
 
+        summary = {
+            "columns": CSV_FIELDS,
+            "sources": sorted(sources_seen),
+            "datetime_min": datetime_min,
+            "datetime_max": datetime_max,
+            "value_count": value_count,
+            "value_min": value_min,
+            "value_max": value_max,
+            "value_mean": (value_sum / value_count) if value_count else None,
+        }
         complete = {
             **plan,
             "status": "complete",
             "result_id": plan_id,
-            "output": {"format": "csv", "path": str(output), "rows": row_count},
+            "output": {"format": "csv", "path": str(output), "rows": row_count, "summary": summary},
             "usage": usage,
+            "warnings": warnings,
         }
         self.store.write_metadata(plan_id, complete)
         return self._response(complete, **usage)
 
-    def inspect_result(self, *, result_id: str) -> dict[str, Any]:
-        """Return saved plan or result state without repeating upstream work."""
-        return self._response(self.store.read_metadata(result_id))
+    def inspect_result(self, *, result_id: str, sample_limit: int = 0) -> dict[str, Any]:
+        """Return saved plan or result state and optional bounded CSV preview rows."""
+        if not 0 <= sample_limit <= MAX_RESULT_SAMPLE_ROWS:
+            raise PolicyError(
+                "SAMPLE_LIMIT_EXCEEDED",
+                f"sample_limit must be between 0 and {MAX_RESULT_SAMPLE_ROWS}.",
+                f"0 <= sample_limit <= {MAX_RESULT_SAMPLE_ROWS}",
+            )
+        record = self.store.read_metadata(result_id)
+        if sample_limit > 0 and record.get("status") == "complete":
+            sample_rows, truncated = self.store.sample_rows(result_id, sample_limit)
+            record = {
+                **record,
+                "sample_rows": sample_rows,
+                "sample_truncated": truncated,
+            }
+        return self._response(record)
 
     @staticmethod
     def _response(data: dict[str, Any], **usage: int) -> dict[str, Any]:

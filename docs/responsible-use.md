@@ -24,27 +24,48 @@ the data.
 
 The server exposes task-level operations instead of an arbitrary HTTP request
 tool. Every measurement operation requires explicit geography, time, parameter,
-and resolution. Equivalent metadata and API responses share a local cache.
-Only one SDK request runs at a time.
+and resolution. Point searches reject radii wider than 25 km before sending an
+upstream request. Equivalent metadata, API responses, and immutable historical
+S3 manifests share a local SQLite cache with expired-row pruning. Only one SDK
+request runs at a time over a bounded-timeout transport with server-aware
+rate-limit tracking (50 requests/minute and 2,000 requests/hour local headroom,
+failing fast with retry timing when waits would stall interactive MCP calls).
+
+Daily API queries send OpenAQ's documented `date_from`/`date_to` parameters to
+`/sensors/{id}/days`. When historical daily queries return empty or sparse API
+dates before the seven-day archive freshness boundary, missing days are
+recovered from the public S3 archive within strict per-object compressed
+(20 MiB), decompressed (100 MiB), and job-wide budgets. Archive reads match
+current sensor IDs first and fall back to canonical pollutant names with an
+explicit provenance warning when historical archive files retain legacy sensor
+IDs.
 
 Interactive measurement responses contain at most 500 rows. File-backed jobs
-must first create a persistent plan. Planning resolves the exact sensors,
-selects API and archive segments, and estimates work. Execution shares budgets
-across the whole job, downloads each archive object once per location, writes
-rows incrementally to CSV, and records actual usage. Completed plans are
-idempotent: another `run_query` call returns the saved result.
+must first create a persistent plan. Planning resolves matching sensors, skips
+locations whose reported dates cannot overlap the requested interval, selects
+API and archive segments, and estimates work. Execution shares budgets across
+the whole job, lists S3 at year granularity, downloads each archive object once
+per location, writes rows incrementally to CSV while recording compact summary
+statistics, and records actual usage. Completed plans are idempotent: another
+`run_query` call returns the saved result, and `inspect_result` can return
+summary statistics plus a bounded preview of up to 200 CSV rows.
 
 ## Default safeguards
 
 | Safeguard | Default |
 | --- | ---: |
 | Location discovery results | 100 |
+| Point-search radius | 25 km (25,000 m) |
 | Inline measurement rows | 500 |
+| Completed CSV preview rows (`sample_limit`) | 200 |
+| Local API pacing headroom | 50/min, 2,000/hr |
+| Interactive rate-limit wait ceiling | 5 s (else fail fast) |
 | Planned locations | 100 |
 | Resolved sensors per job | 500 |
 | Uncached API requests per job | 50 |
 | Raw file-backed interval | 10 years |
 | Archive objects per job | 5,000 |
+| Archive per-object compressed / decompressed cap | 20 MiB / 100 MiB |
 | Archive compressed bytes per job | 1 GiB |
 | Configurable archive hard maximum | 5 GiB |
 | Short raw API interval | 31 days |

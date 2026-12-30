@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from .archive import ArchiveClient
-from .jobs import QueryJobs, ResultStore
+from .jobs import QueryJobs, ResultStore, _parse_utc, _row_date
 from .openaq_adapter import OpenAQAdapter
 from .policy import (
+    ARCHIVE_FRESHNESS,
+    ARCHIVE_RECOVERY_MAX_OBJECTS,
+    MAX_ARCHIVE_BYTES,
     MAX_COMPARISON_LOCATIONS,
     MAX_COVERAGE_COUNTRIES,
     MAX_INLINE_RESULTS,
     MAX_LOCATION_RESULTS,
+    MAX_RADIUS_METERS,
+    RATE_LIMIT_LOW_HEADROOM,
+    STALE_DATA_THRESHOLD,
     Backend,
     PolicyError,
     Resolution,
@@ -51,6 +58,34 @@ def _rate_limit(payload: dict[str, Any]) -> dict[str, Any]:
         "used": headers.get("xRatelimitUsed"),
         "resetSeconds": headers.get("xRatelimitReset"),
     }
+
+
+def _rate_limit_warnings(rate_limit: dict[str, Any]) -> list[str]:
+    remaining = rate_limit.get("remaining")
+    if isinstance(remaining, int) and remaining <= RATE_LIMIT_LOW_HEADROOM:
+        return [
+            f"OpenAQ API rate-limit headroom is low ({remaining} requests remaining); "
+            "reuse cached data, choose coarser aggregates, or pause until reset."
+        ]
+    return []
+
+
+def _staleness_warning(
+    resource_label: str,
+    timestamp_field: Any,
+    now: datetime | None = None,
+) -> list[str]:
+    parsed = _parse_utc(timestamp_field)
+    if parsed is None:
+        return []
+    current = (now or datetime.now(UTC)).astimezone(UTC)
+    if current - parsed > STALE_DATA_THRESHOLD:
+        iso_last = parsed.isoformat().replace("+00:00", "Z")
+        return [
+            f"This {resource_label}'s latest timestamp ({iso_last}) is older than "
+            f"{STALE_DATA_THRESHOLD.days} days; it may be historical or inactive."
+        ]
+    return []
 
 
 def _normalize_name(value: str) -> str:
@@ -111,9 +146,9 @@ class OpenAQService:
         """Run a saved file-backed plan within its shared resource budgets."""
         return self.jobs.run_query(plan_id=plan_id)
 
-    def inspect_result(self, *, result_id: str) -> dict[str, Any]:
+    def inspect_result(self, *, result_id: str, sample_limit: int = 0) -> dict[str, Any]:
         """Inspect persistent plan or result metadata without upstream access."""
-        return self.jobs.inspect_result(result_id=result_id)
+        return self.jobs.inspect_result(result_id=result_id, sample_limit=sample_limit)
 
     def find_locations(
         self,
@@ -167,6 +202,18 @@ class OpenAQService:
                     "latitude, longitude, and radius_m must be provided together.",
                     "latitude, longitude, and radius_m are all present",
                 )
+            if not 1 <= radius_m <= MAX_RADIUS_METERS:
+                raise PolicyError(
+                    "RADIUS_EXCEEDED",
+                    f"radius_m must be between 1 and {MAX_RADIUS_METERS} meters (25 km).",
+                    f"1 <= radius_m <= {MAX_RADIUS_METERS}",
+                    [
+                        {
+                            "selector": "bbox",
+                            "reason": "Use a bounding box or iso code for areas wider than 25 km.",
+                        }
+                    ],
+                )
             coordinates = (latitude, longitude)
         payload, cache_hit = self.api.find_locations(
             iso=iso,
@@ -177,6 +224,7 @@ class OpenAQService:
             monitor=monitor,
             limit=limit,
         )
+        rate_limit = _rate_limit(payload)
         return {
             "status": "ok",
             "data": _results(payload),
@@ -190,9 +238,9 @@ class OpenAQService:
                 "api_requests": 0 if cache_hit else 1,
                 "archive_objects": 0,
                 "bytes": 0,
-                "rate_limit": _rate_limit(payload),
+                "rate_limit": rate_limit,
             },
-            "warnings": [],
+            "warnings": _rate_limit_warnings(rate_limit),
         }
 
     def get_latest(self, location_id: int) -> dict[str, Any]:
@@ -200,6 +248,18 @@ class OpenAQService:
         location_payload, location_cache = self.api.get_location(location_id)
         latest_payload, latest_cache = self.api.get_latest(location_id)
         location = _first_result(location_payload)
+        rate_limit = _rate_limit(latest_payload)
+        warnings = [
+            "Latest is the last value in each time series, not an ingestion cursor; polling it "
+            "does not guarantee complete coverage."
+        ]
+        warnings.extend(
+            _staleness_warning(
+                "location",
+                location.get("datetimeLast") or location.get("datetime_last"),
+            )
+        )
+        warnings.extend(_rate_limit_warnings(rate_limit))
         return {
             "status": "ok",
             "data": _results(latest_payload),
@@ -213,12 +273,9 @@ class OpenAQService:
                 "api_requests": int(not location_cache) + int(not latest_cache),
                 "archive_objects": 0,
                 "bytes": 0,
-                "rate_limit": _rate_limit(latest_payload),
+                "rate_limit": rate_limit,
             },
-            "warnings": [
-                "Latest is the last value in each time series, not an ingestion cursor; polling it "
-                "does not guarantee complete coverage."
-            ],
+            "warnings": warnings,
         }
 
     def inspect_sensor(self, *, location_id: int, sensor_id: int) -> dict[str, Any]:
@@ -233,6 +290,12 @@ class OpenAQService:
             )
         sensor_payload, sensor_cache = self.api.get_sensor(sensor_id)
         sensor = _first_result(sensor_payload)
+        rate_limit = _rate_limit(sensor_payload)
+        warnings = _staleness_warning(
+            "sensor",
+            sensor.get("datetimeLast") or sensor.get("datetime_last"),
+        )
+        warnings.extend(_rate_limit_warnings(rate_limit))
         return {
             "status": "ok",
             "data": {
@@ -256,9 +319,9 @@ class OpenAQService:
                 "api_requests": int(not location_cache) + int(not sensor_cache),
                 "archive_objects": 0,
                 "bytes": 0,
-                "rate_limit": _rate_limit(sensor_payload),
+                "rate_limit": rate_limit,
             },
-            "warnings": [],
+            "warnings": warnings,
         }
 
     def get_measurements(
@@ -286,12 +349,14 @@ class OpenAQService:
         location_payload, location_cache = self.api.get_location(location_id)
         location = _first_result(location_payload)
         sensors = location.get("sensors") or []
-        if not any(sensor.get("id") == sensor_id for sensor in sensors):
+        sensor_record = next((sensor for sensor in sensors if sensor.get("id") == sensor_id), None)
+        if sensor_record is None:
             raise PolicyError(
                 "SENSOR_LOCATION_MISMATCH",
                 f"Sensor {sensor_id} does not belong to location {location_id}.",
                 "sensor belongs to location",
             )
+        parameter_name = (sensor_record.get("parameter") or {}).get("name")
 
         if plan.backend is Backend.ARCHIVE:
             timezone = location.get("timezone")
@@ -313,7 +378,14 @@ class OpenAQService:
                 start=plan.start,
                 end=plan.end,
                 max_results=plan.max_results,
+                parameter_name=parameter_name,
             )
+            warnings = ["Archive data were filtered locally to the exact UTC interval."]
+            if getattr(self.archive, "last_matched_by_parameter", False):
+                warnings.append(
+                    "Archive rows were matched by pollutant name because historical archive "
+                    "sensor IDs differed from the current v3 sensor ID."
+                )
             return {
                 "status": "ok",
                 "data": rows,
@@ -329,7 +401,7 @@ class OpenAQService:
                     "archive_objects_planned": len(manifest),
                     "bytes": downloaded,
                 },
-                "warnings": ["Archive data were filtered locally to the exact UTC interval."],
+                "warnings": warnings,
             }
 
         data_name = {
@@ -352,6 +424,66 @@ class OpenAQService:
         rows = _results(payload)
         truncated = len(rows) > plan.max_results
         rows = rows[: plan.max_results]
+        rate_limit = _rate_limit(payload)
+        warnings = _rate_limit_warnings(rate_limit)
+        source = Backend.API.value
+        archive_objects = 0
+        archive_bytes = 0
+
+        if (
+            plan.resolution is Resolution.DAY
+            and not truncated
+            and parameter_name
+            and location.get("timezone")
+            and hasattr(self.archive, "daily_means")
+        ):
+            archive_end = min(plan.end, datetime.now(UTC) - ARCHIVE_FRESHNESS)
+            observed_dates = {day for row in rows if (day := _row_date(row)) is not None}
+            expected_days = max(1, (archive_end.date() - plan.start.date()).days)
+            if plan.start < archive_end and len(observed_dates) < expected_days:
+                try:
+                    manifest = self.archive.manifest(
+                        location_id=location_id,
+                        timezone=location["timezone"],
+                        start=plan.start,
+                        end=archive_end,
+                        max_objects=ARCHIVE_RECOVERY_MAX_OBJECTS,
+                        max_bytes=MAX_ARCHIVE_BYTES,
+                    )
+                except PolicyError as exc:
+                    warnings.append(f"Skipped S3 daily recovery: {exc.message}")
+                    manifest = []
+                if manifest:
+                    recovered, downloaded, objects = self.archive.daily_means(
+                        manifest=manifest,
+                        sensor_ids={sensor_id},
+                        parameter_name=parameter_name,
+                        start=plan.start,
+                        end=archive_end,
+                        exclude_dates=observed_dates,
+                    )
+                    archive_bytes = downloaded
+                    archive_objects = objects
+                    if recovered:
+                        had_api_rows = bool(rows)
+                        combined = [*rows, *recovered]
+                        truncated = len(combined) > plan.max_results
+                        rows = combined[: plan.max_results]
+                        source = (
+                            f"{Backend.API.value}+{Backend.ARCHIVE.value}"
+                            if had_api_rows
+                            else Backend.ARCHIVE.value
+                        )
+                        warnings.append(
+                            f"Recovered {len(recovered)} missing historical daily mean(s) from "
+                            "the OpenAQ public S3 archive."
+                        )
+                    if getattr(self.archive, "last_matched_by_parameter", False):
+                        warnings.append(
+                            "Archive rows were matched by pollutant name because historical "
+                            "archive sensor IDs differed from the current v3 sensor ID."
+                        )
+
         meta = {**payload.get("meta", {}), "returned": len(rows), "truncated": truncated}
         return {
             "status": "ok",
@@ -359,16 +491,16 @@ class OpenAQService:
             "meta": meta,
             "provenance": _provenance(
                 location,
-                Backend.API.value,
+                source,
                 "hit" if location_cache and measurement_cache else "partial-or-miss",
             ),
             "usage": {
                 "api_requests": int(not location_cache) + int(not measurement_cache),
-                "archive_objects": 0,
-                "bytes": 0,
-                "rate_limit": _rate_limit(payload),
+                "archive_objects": archive_objects,
+                "bytes": archive_bytes,
+                "rate_limit": rate_limit,
             },
-            "warnings": [],
+            "warnings": warnings,
         }
 
     def summarize_measurements(
@@ -408,6 +540,11 @@ class OpenAQService:
             limit=expected_groups,
         )
         rows = _results(payload)
+        rate_limit = _rate_limit(payload)
+        warnings = [
+            "This is an OpenAQ server-side aggregate. Inspect coverage before comparing groups."
+        ]
+        warnings.extend(_rate_limit_warnings(rate_limit))
         return {
             "status": "ok",
             "data": rows,
@@ -425,11 +562,9 @@ class OpenAQService:
                 "api_requests": int(not location_cache) + int(not measurement_cache),
                 "archive_objects": 0,
                 "bytes": 0,
-                "rate_limit": _rate_limit(payload),
+                "rate_limit": rate_limit,
             },
-            "warnings": [
-                "This is an OpenAQ server-side aggregate. Inspect coverage before comparing groups."
-            ],
+            "warnings": warnings,
         }
 
     def resolve_parameter(
@@ -468,6 +603,9 @@ class OpenAQService:
                 continue
             ranked.append((rank, normalized_names[0], parameter))
         matches = [item[2] for item in sorted(ranked, key=lambda item: (item[0], item[1]))[:limit]]
+        rate_limit = _rate_limit(payload)
+        warnings = [] if matches else ["No matching OpenAQ parameter was found."]
+        warnings.extend(_rate_limit_warnings(rate_limit))
         return {
             "status": "ok",
             "data": matches,
@@ -481,9 +619,9 @@ class OpenAQService:
                 "api_requests": 0 if cache_hit else 1,
                 "archive_objects": 0,
                 "bytes": 0,
-                "rate_limit": _rate_limit(payload),
+                "rate_limit": rate_limit,
             },
-            "warnings": [] if matches else ["No matching OpenAQ parameter was found."],
+            "warnings": warnings,
         }
 
     def compare_locations(
@@ -549,6 +687,7 @@ class OpenAQService:
                     "sensors": sensor_details,
                 }
             )
+        rate_limit = _rate_limit(last_payload)
         return {
             "status": "ok",
             "data": comparisons,
@@ -562,9 +701,9 @@ class OpenAQService:
                 "api_requests": api_requests,
                 "archive_objects": 0,
                 "bytes": 0,
-                "rate_limit": _rate_limit(last_payload),
+                "rate_limit": rate_limit,
             },
-            "warnings": [],
+            "warnings": _rate_limit_warnings(rate_limit),
         }
 
     def summarize_available_data(
@@ -580,6 +719,7 @@ class OpenAQService:
                 parameters_id=parameter_id,
                 limit=MAX_COVERAGE_COUNTRIES,
             )
+            rate_limit = _rate_limit(payload)
             return {
                 "status": "ok",
                 "data": {"countries": _results(payload)},
@@ -593,9 +733,9 @@ class OpenAQService:
                     "api_requests": 0 if cache_hit else 1,
                     "archive_objects": 0,
                     "bytes": 0,
-                    "rate_limit": _rate_limit(payload),
+                    "rate_limit": rate_limit,
                 },
-                "warnings": [],
+                "warnings": _rate_limit_warnings(rate_limit),
             }
         payload, cache_hit = self.api.find_locations(
             iso=iso,
@@ -617,6 +757,11 @@ class OpenAQService:
                 name = instrument.get("name")
                 if name:
                     instruments[name] = instruments.get(name, 0) + 1
+        rate_limit = _rate_limit(payload)
+        warnings = [
+            "Provider and instrument counts describe at most the first 100 matching locations."
+        ]
+        warnings.extend(_rate_limit_warnings(rate_limit))
         return {
             "status": "ok",
             "data": {
@@ -635,11 +780,9 @@ class OpenAQService:
                 "api_requests": 0 if cache_hit else 1,
                 "archive_objects": 0,
                 "bytes": 0,
-                "rate_limit": _rate_limit(payload),
+                "rate_limit": rate_limit,
             },
-            "warnings": [
-                "Provider and instrument counts describe at most the first 100 matching locations."
-            ],
+            "warnings": warnings,
         }
 
 

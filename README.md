@@ -1,10 +1,18 @@
 # OpenAQ MCP
 
+![Python](https://img.shields.io/badge/python-3.11+-blue.svg)
+![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)
+[![Generalized from AERIS](https://img.shields.io/badge/generalized%20from-AERIS%20(NeurIPS%202026)-0f6d66)](https://github.com/rlacombe/aeris)
+[![AERIS Project Page](https://img.shields.io/badge/AERIS%20project-romainlacombe.com%2Faeris-teal)](https://romainlacombe.com/aeris/)
+
 [OpenAQ](https://openaq.org/) is a nonprofit building an open air-quality data
 commons for researchers, developers, and communities around the world. OpenAQ
 MCP helps AI agents use that shared resource responsibly. It wraps the official
-OpenAQ Python SDK, caches repeated requests, sends historical bulk work to the
-public archive, and places firm budgets around every query.
+OpenAQ Python SDK with production transport, rate-limit, and archive safeguards
+generalized from [AERIS](https://github.com/rlacombe/aeris), caches repeated
+requests and immutable historical S3 manifests, sends historical bulk work and
+sparse daily recovery to the public archive, and places firm budgets around
+every query.
 
 This repository is an independent proof of concept. OpenAQ has not endorsed or
 operated it.
@@ -179,7 +187,27 @@ Documentation:
 
 ## Data attribution
 
-OpenAQ aggregates observations from many upstream providers. Plans and tool
-responses preserve provider and license metadata where OpenAQ supplies it.
-Users must retain OpenAQ attribution and follow the terms attached to each
-upstream dataset.
+OpenAQ (ROR: [`https://ror.org/03a79pm79`](https://ror.org/03a79pm79))
+aggregates observations from many upstream providers. Plans and tool responses
+preserve provider and license metadata where OpenAQ supplies it. Users must
+retain OpenAQ attribution and follow the terms attached to each upstream
+dataset.
+
+## Origin and citation
+
+The production OpenAQ transport, rate-limiting, S3 archive recovery, and
+bounded-artifact safeguards in this server are generalized from
+[AERIS](https://github.com/rlacombe/aeris) (*Airborne Exposure Research &
+Investigation System*; [project page](https://romainlacombe.com/aeris/)),
+developed collaboratively by Romain Lacombe, Ziv Lautman, Nadav Efrat, Yougeng
+Lu, and Michael P. Snyder. If you use OpenAQ MCP in research, please cite:
+
+```bibtex
+@inproceedings{lacombe2026aeris,
+  title     = {Towards Autonomous Environmental Health: AERIS, a Research Agent for Air-Pollution Exposure Assessment},
+  author    = {Lacombe, Romain and Lautman, Ziv and Efrat, Nadav and Lu, Yougeng and Snyder, Michael P.},
+  booktitle = {NeurIPS 2026 Workshop on GenAI for Health (GenAI4Health)},
+  year      = {2026},
+  url       = {https://github.com/rlacombe/aeris}
+}
+```

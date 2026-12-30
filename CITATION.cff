@@ -1,0 +1,51 @@
+cff-version: 1.2.0
+title: "OpenAQ MCP: A Guarded MCP Server for Responsible Access to OpenAQ Data"
+version: "0.4.0"
+message: "If you use OpenAQ MCP in academic or policy research, please cite the AERIS paper from which its OpenAQ API, rate-limiting, and S3 archive safeguards were generalized."
+type: software
+authors:
+  - family-names: Lacombe
+    given-names: Romain
+repository-code: "https://github.com/rlacombe/openaq-mcp"
+license: Apache-2.0
+keywords:
+  - openaq
+  - mcp
+  - model-context-protocol
+  - air-quality
+  - environmental-health
+  - ai-agents
+preferred-citation:
+  type: conference-paper
+  title: "Towards Autonomous Environmental Health: AERIS, a Research Agent for Air-Pollution Exposure Assessment"
+  authors:
+    - family-names: Lacombe
+      given-names: Romain
+    - family-names: Lautman
+      given-names: Ziv
+    - family-names: Efrat
+      given-names: Nadav
+    - family-names: Lu
+      given-names: Yougeng
+    - family-names: Snyder
+      given-names: Michael P.
+  collection-title: "NeurIPS 2026 Workshop on GenAI for Health (GenAI4Health)"
+  year: 2026
+  url: "https://github.com/rlacombe/aeris"
+references:
+  - type: software
+    title: "AERIS: Airborne Exposure Research & Investigation System"
+    authors:
+      - family-names: Lacombe
+        given-names: Romain
+      - family-names: Lautman
+        given-names: Ziv
+      - family-names: Efrat
+        given-names: Nadav
+      - family-names: Lu
+        given-names: Yougeng
+      - family-names: Snyder
+        given-names: Michael P.
+    repository-code: "https://github.com/rlacombe/aeris"
+    url: "https://romainlacombe.com/aeris/"
+    license: MIT

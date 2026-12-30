@@ -7,12 +7,17 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
 MAX_LOCATION_RESULTS = 100
+MAX_RADIUS_METERS = 25_000
 MAX_INLINE_RESULTS = 500
+MAX_RESULT_SAMPLE_ROWS = 200
 SHORT_RAW_INTERVAL = timedelta(days=31)
 ARCHIVE_FRESHNESS = timedelta(days=7)
 MAX_ARCHIVE_INTERVAL = timedelta(days=366)
 MAX_ARCHIVE_OBJECTS = 366
 MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
+ARCHIVE_MAX_OBJECT_BYTES = 20 * 1024 * 1024
+ARCHIVE_MAX_DECOMPRESSED_BYTES = 100 * 1024 * 1024
+ARCHIVE_RECOVERY_MAX_OBJECTS = 366
 MAX_COMPARISON_LOCATIONS = 5
 MAX_COVERAGE_COUNTRIES = 100
 MAX_SUMMARY_INTERVAL = timedelta(days=366)
@@ -21,6 +26,12 @@ MAX_BULK_SENSORS = 500
 MAX_BULK_INTERVAL = timedelta(days=10 * 366)
 # Preserve headroom for other OpenAQ users and unrelated work on the same key.
 MAX_BULK_API_REQUESTS = 50
+API_CALLS_PER_MINUTE = 50
+API_CALLS_PER_HOUR = 2_000
+RATE_LIMIT_LOW_HEADROOM = 10
+MAX_INTERACTIVE_RETRY_WAIT_SECONDS = 5.0
+MAX_API_RETRIES = 3
+STALE_DATA_THRESHOLD = timedelta(days=30)
 DEFAULT_BULK_ARCHIVE_BYTES = 1024 * 1024 * 1024
 MAX_BULK_ARCHIVE_BYTES = 5 * 1024 * 1024 * 1024
 MAX_BULK_ARCHIVE_OBJECTS = 5000
@@ -66,22 +77,30 @@ class PolicyError(ValueError):
         message: str,
         violated_rule: str,
         suggestions: list[dict[str, str | int]] | None = None,
+        *,
+        retryable: bool = False,
+        retry_after_seconds: float | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.violated_rule = violated_rule
         self.suggestions = suggestions or []
+        self.retryable = retryable
+        self.retry_after_seconds = retry_after_seconds
 
     def as_dict(self) -> dict[str, object]:
         """Serialize the rejection for a tool response."""
-        return {
+        payload: dict[str, object] = {
             "code": self.code,
             "message": self.message,
             "violated_rule": self.violated_rule,
-            "retryable": False,
+            "retryable": self.retryable,
             "suggested_queries": self.suggestions,
         }
+        if self.retry_after_seconds is not None:
+            payload["retry_after_seconds"] = self.retry_after_seconds
+        return payload
 
 
 @dataclass(frozen=True)

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openaq-mcp"
-version = "0.3.0"
+version = "0.4.0"
 description = "A guarded MCP server for responsible access to OpenAQ data"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -27,6 +27,11 @@ dev = [
 
 [project.scripts]
 openaq-mcp = "openaq_mcp.server:main"
+
+[project.urls]
+Repository = "https://github.com/rlacombe/openaq-mcp"
+"Related Project (AERIS)" = "https://github.com/rlacombe/aeris"
+"AERIS Project Page" = "https://romainlacombe.com/aeris/"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/openaq_mcp"]

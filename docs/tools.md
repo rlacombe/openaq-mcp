@@ -23,13 +23,14 @@ the chosen ID.
 ### `find_locations`
 
 Find at most 100 locations with exactly one geography: country code, bounding
-box, or coordinates plus radius. Results include sensor IDs. Add a parameter ID
-to avoid discovering irrelevant stations.
+box, or coordinates plus radius (up to 25,000 m / 25 km). Results include
+sensor IDs. Add a parameter ID to avoid discovering irrelevant stations.
 
 ### `inspect_sensor`
 
 Verify that a sensor belongs to a location and inspect its reporting dates,
 coverage, parameter, unit, and summary. Use it before downloads and comparisons.
+Emits a warning if the sensor's latest timestamp is older than 30 days.
 
 ### `summarize_available_data`
 
@@ -42,13 +43,16 @@ inside one country. Provider and instrument counts may describe only the first
 ### `get_latest`
 
 Return the latest reported values at one location. It is a snapshot and should
-not be polled to reconstruct history.
+not be polled to reconstruct history. Emits a warning if the location's latest
+timestamp is older than 30 days.
 
 ### `get_measurements`
 
 Return at most 500 rows for one location and sensor. Supply timezone-aware start
 and end timestamps and choose `raw`, `hour`, `day`, `month`, or `year`.
-The server chooses the API or public archive.
+The server chooses the API or public archive. Daily queries send OpenAQ's
+documented `date_from`/`date_to` parameters and can recover missing historical
+days from the public S3 archive within archive budgets.
 
 ### `summarize_measurements`
 
@@ -78,5 +82,6 @@ completed plan returns the saved result.
 
 ### `inspect_result`
 
-Read a saved plan or completed result by ID. Use it for status checks and later
-analysis without repeating upstream work.
+Read a saved plan or completed result by ID, including summary statistics for
+completed CSVs. Pass `sample_limit` (1 to 200) to preview completed CSV rows
+without repeating upstream work or exposing unrestricted filesystem access.

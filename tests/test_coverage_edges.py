@@ -100,7 +100,7 @@ def test_adapter_all_resources_and_response_shapes(
     assert sdk.locations.calls[0][1]["iso"] == "US"
 
     lazy_sdk = SDK()
-    monkeypatch.setattr(adapter_module, "OpenAQ", lambda: lazy_sdk)
+    monkeypatch.setattr(adapter_module, "OpenAQ", lambda **_kwargs: lazy_sdk)
     lazy = OpenAQAdapter(ResponseCache(tmp_path / "lazy.sqlite3"))
     assert lazy.client is lazy_sdk
     lazy.close()
@@ -536,7 +536,7 @@ def test_server_lazy_construction_and_module_entrypoint(
     monkeypatch.setattr(server_module, "_service", None)
     monkeypatch.setattr(server_module, "ResponseCache", lambda: object())
     monkeypatch.setattr(server_module, "OpenAQAdapter", lambda cache: ServiceAPI())
-    monkeypatch.setattr(server_module, "ArchiveClient", ServiceArchive)
+    monkeypatch.setattr(server_module, "ArchiveClient", lambda cache=None: ServiceArchive())
     monkeypatch.setattr(
         server_module,
         "OpenAQService",
