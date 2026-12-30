@@ -18,10 +18,12 @@ INSTRUCTIONS = (
     "coverage, then choose the coarsest resolution that answers the question. Use get_measurements "
     "for one small sensor series. Use plan_query for several locations, several sensors, complete "
     "exports, or results likely to exceed 500 rows; inspect its estimate before calling run_query "
-    "once. Revisit saved work with inspect_result. Do not poll get_latest for history or repeat a "
-    "rejected call unchanged. Read warnings, truncation, provenance, and usage in every response. "
-    "Preserve units and attribution. The server selects the API or public archive while preserving "
-    "the requested scientific resolution."
+    "once (pass background=True for large multi-year archive jobs and poll inspect_result, or "
+    "cancel_query to stop while keeping completed checkpoints). Revisit saved work with "
+    "inspect_result. Do not poll get_latest for history or repeat a rejected call unchanged. "
+    "Read warnings, truncation, provenance, and usage in every response. Preserve units and "
+    "attribution. The server selects the API or public archive while preserving the requested "
+    "scientific resolution."
 )
 
 _service: OpenAQService | None = None
@@ -98,9 +100,10 @@ def create_server() -> Any:
     @server.tool(
         name="run_query",
         description=(
-            "Execute a previously inspected query plan. Large results are written as CSV in the "
-            "server-managed result directory. Execution shares fixed API, archive-object, and byte "
-            "budgets across the whole job."
+            "Execute or resume a previously inspected query plan. Large results are written as CSV "
+            "in the server-managed result directory. Execution shares fixed API, archive-object, "
+            "and byte budgets across the whole job, checkpoints archive chunks for resume, and "
+            "supports background=True for long archive downloads (poll status with inspect_result)."
         ),
         annotations=ToolAnnotations(
             title="Run a planned OpenAQ query",
@@ -110,9 +113,27 @@ def create_server() -> Any:
             openWorldHint=True,
         ),
     )
-    async def run_query(plan_id: str) -> dict[str, Any]:
-        """Execute a saved query plan and return its local result metadata."""
-        return await _call("run_query", plan_id=plan_id)
+    async def run_query(plan_id: str, background: bool = False) -> dict[str, Any]:
+        """Execute or resume a saved query plan and return its local result metadata."""
+        return await _call("run_query", plan_id=plan_id, background=background)
+
+    @server.tool(
+        name="cancel_query",
+        description=(
+            "Cancel a planned or running background query plan. Completed archive chunk "
+            "checkpoints are preserved so run_query can resume without repeating S3 downloads."
+        ),
+        annotations=ToolAnnotations(
+            title="Cancel an OpenAQ query",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def cancel_query(plan_id: str) -> dict[str, Any]:
+        """Request cancellation of a planned or background query."""
+        return await _call("cancel_query", plan_id=plan_id)
 
     @server.tool(
         name="inspect_result",

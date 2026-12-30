@@ -2,8 +2,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.11+-blue.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)
-[![Generalized from AERIS](https://img.shields.io/badge/generalized%20from-AERIS%20(NeurIPS%202026)-0f6d66)](https://github.com/rlacombe/aeris)
-[![AERIS Project Page](https://img.shields.io/badge/AERIS%20project-romainlacombe.com%2Faeris-teal)](https://romainlacombe.com/aeris/)
+[![AERIS](https://img.shields.io/badge/AERIS-NeurIPS%202026-0f6d66)](https://github.com/rlacombe/aeris)
 
 [OpenAQ](https://openaq.org/) is a nonprofit building an open air-quality data
 commons for researchers, developers, and communities around the world. OpenAQ
@@ -92,12 +91,17 @@ Small interactive tools return bounded results inline:
 
 Larger research queries follow a three-step workflow:
 
-1. `plan_query` resolves up to 100 locations and 500 matching sensors, chooses
-   API and archive segments, and estimates shared job costs.
-2. `run_query` executes the saved plan within its budgets and writes a CSV file
-   to a server-managed directory.
-3. `inspect_result` retrieves the saved plan, status, provenance, usage, row
-   count, and output path without repeating upstream work.
+1. `plan_query` resolves up to 100 locations and 500 matching sensors, skips
+   non-overlapping locations, chooses API and archive segments, and estimates
+   shared job costs.
+2. `run_query` executes or resumes the saved plan within its budgets
+   (synchronously or with `background=true`), checkpoints 30-object archive
+   chunks so interrupted S3 runs resume without redownloading, and writes a CSV
+   file to a server-managed directory. Use `cancel_query` to stop a running job
+   cleanly while keeping completed checkpoints.
+3. `inspect_result` retrieves live progress, the saved plan, status,
+   provenance, usage, summary statistics, optional bounded CSV previews (up to
+   200 rows), and output path without repeating upstream work.
 
 Raw file-backed queries may cover ten years. Long historical segments use the
 public archive. A recent segment uses the API, including when one query crosses
@@ -200,9 +204,20 @@ bounded-artifact safeguards in this server are generalized from
 [AERIS](https://github.com/rlacombe/aeris) (*Airborne Exposure Research &
 Investigation System*; [project page](https://romainlacombe.com/aeris/)),
 developed collaboratively by Romain Lacombe, Ziv Lautman, Nadav Efrat, Yougeng
-Lu, and Michael P. Snyder. If you use OpenAQ MCP in research, please cite:
+Lu, and Michael P. Snyder.
+
+If you use OpenAQ MCP in research, please cite this software and, where
+relevant, the AERIS paper:
 
 ```bibtex
+@software{lacombe2026openaqmcp,
+  title   = {OpenAQ MCP: A Guarded MCP Server for Responsible Access to OpenAQ Data},
+  author  = {Lacombe, Romain},
+  year    = {2026},
+  version = {0.4.0},
+  url     = {https://github.com/rlacombe/openaq-mcp}
+}
+
 @inproceedings{lacombe2026aeris,
   title     = {Towards Autonomous Environmental Health: AERIS, a Research Agent for Air-Pollution Exposure Assessment},
   author    = {Lacombe, Romain and Lautman, Ziv and Efrat, Nadav and Lu, Yougeng and Snyder, Michael P.},

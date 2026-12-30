@@ -281,3 +281,68 @@ def test_archive_retries_transient_failures_and_enforces_size_and_format_guards(
     )
     with pytest.raises(RuntimeError, match="invalid CSV"):
         bad_csv._read_rows("badcsv.csv.gz")
+
+
+def test_daily_means_caches_completed_chunks_and_repairs_failed_chunk(tmp_path) -> None:
+    def make_day(day: str, value: float) -> bytes:
+        text = (
+            "location_id,sensors_id,location,datetime,lat,lon,parameter,units,value\n"
+            f"2178,10,Alpha,{day}T06:00:00Z,40.0,-105.0,pm25,ug/m3,{value}\n"
+        )
+        return gzip.compress(text.encode())
+
+    bodies = {
+        "location-2178-20200101.csv.gz": make_day("2020-01-01", 10.0),
+        "location-2178-20200102.csv.gz": make_day("2020-01-02", 20.0),
+        "location-2178-20200103.csv.gz": make_day("2020-01-03", 30.0),
+    }
+    manifest = [ArchiveObject(key, len(body)) for key, body in bodies.items()]
+    downloads: list[str] = []
+    fail_third = [True]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = request.url.path.lstrip("/")
+        downloads.append(key)
+        if key.endswith("20200103.csv.gz") and fail_third[0]:
+            return httpx.Response(503, text="temporary error")
+        return httpx.Response(200, content=bodies[key])
+
+    cache = ResponseCache(tmp_path / "daily-chunks.sqlite3")
+    archive = ArchiveClient(
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        cache=cache,
+        max_retries=0,
+    )
+
+    with pytest.raises(httpx.HTTPStatusError):
+        archive.daily_means(
+            manifest=manifest,
+            sensor_ids={10},
+            parameter_name="pm25",
+            start=datetime(2020, 1, 1, tzinfo=UTC),
+            end=datetime(2020, 1, 4, tzinfo=UTC),
+            chunk_size=2,
+            now=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+    assert downloads == [
+        "location-2178-20200101.csv.gz",
+        "location-2178-20200102.csv.gz",
+        "location-2178-20200103.csv.gz",
+    ]
+
+    # Second call reuses cached chunk 1 (0 downloads) and repairs only chunk 2 (1 download)
+    downloads.clear()
+    fail_third[0] = False
+    rows, downloaded_bytes, downloaded_objects = archive.daily_means(
+        manifest=manifest,
+        sensor_ids={10},
+        parameter_name="pm25",
+        start=datetime(2020, 1, 1, tzinfo=UTC),
+        end=datetime(2020, 1, 4, tzinfo=UTC),
+        chunk_size=2,
+        now=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    assert downloads == ["location-2178-20200103.csv.gz"]
+    assert downloaded_objects == 1
+    assert downloaded_bytes == len(bodies["location-2178-20200103.csv.gz"])
+    assert [row["value"] for row in rows] == [10.0, 20.0, 30.0]

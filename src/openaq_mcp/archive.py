@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import gzip
+import hashlib
 import io
+import json
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -19,6 +21,7 @@ import httpx
 
 from .cache import ResponseCache
 from .policy import (
+    ARCHIVE_CHUNK_SIZE,
     ARCHIVE_FRESHNESS,
     ARCHIVE_MAX_DECOMPRESSED_BYTES,
     ARCHIVE_MAX_OBJECT_BYTES,
@@ -41,6 +44,16 @@ class ArchiveObject:
 
     key: str
     size: int
+
+
+def chunk_manifest(
+    manifest: list[ArchiveObject], chunk_size: int = ARCHIVE_CHUNK_SIZE
+) -> list[list[ArchiveObject]]:
+    """Split a manifest into deterministic chunks for checkpointed retrieval."""
+    return [
+        manifest[offset : offset + chunk_size]
+        for offset in range(0, len(manifest), chunk_size)
+    ]
 
 
 def _parse_archive_row(row: dict[str, str | None]) -> dict[str, Any] | None:
@@ -399,27 +412,110 @@ class ArchiveClient:
         start: datetime,
         end: datetime,
         exclude_dates: set[date] | None = None,
+        chunk_size: int = ARCHIVE_CHUNK_SIZE,
+        now: datetime | None = None,
     ) -> tuple[list[dict[str, Any]], int, int]:
-        """Compute daily arithmetic means from archive location-day objects.
+        """Compute daily arithmetic means in repairable, cached manifest chunks.
 
-        Generalized from AERIS's historical daily recovery path: skips objects
-        for dates already covered by the API, matches current sensor IDs with a
-        pollutant-name fallback for historical sensor ID changes, and labels
-        each day at noon UTC to preserve the provider calendar date.
+        Generalized from AERIS's checkpointed archive recovery: processes the
+        manifest in fixed-size chunks, caches each completed historical chunk in
+        SQLite, and leaves failed chunks uncached so a retry repairs only the
+        unfinished work.
         """
         skip = exclude_dates or set()
-        values_by_day: dict[date, list[float]] = {}
-        meta_by_day: dict[date, dict[str, Any]] = {}
-        bytes_downloaded = 0
-        objects_downloaded = 0
-        matched_by_parameter = False
-
+        pending: list[ArchiveObject] = []
         for item in manifest:
             match = ARCHIVE_DATE.search(item.key)
             if match is not None:
                 object_date = datetime.strptime(match.group(1), "%Y%m%d").date()
                 if object_date in skip:
                     continue
+            pending.append(item)
+
+        current = (now or datetime.now(UTC)).astimezone(UTC)
+        cacheable = self.cache is not None and end <= current - ARCHIVE_FRESHNESS
+        bytes_downloaded = 0
+        objects_downloaded = 0
+        matched_by_parameter = False
+        daily_rows_by_day: dict[str, dict[str, Any]] = {}
+
+        for chunk in chunk_manifest(pending, chunk_size):
+            chunk_key = self._daily_chunk_cache_key(
+                chunk=chunk,
+                sensor_ids=sensor_ids,
+                parameter_name=parameter_name,
+                start=start,
+                end=end,
+            )
+            cached = self.cache.get(chunk_key) if cacheable and self.cache is not None else None
+            if cached is not None:
+                chunk_rows = cached["rows"]
+                used_fallback = bool(cached.get("matched_by_parameter", False))
+            else:
+                chunk_rows, chunk_bytes, chunk_objects, used_fallback = self._compute_daily_chunk(
+                    chunk=chunk,
+                    sensor_ids=sensor_ids,
+                    parameter_name=parameter_name,
+                    start=start,
+                    end=end,
+                )
+                bytes_downloaded += chunk_bytes
+                objects_downloaded += chunk_objects
+                if cacheable and self.cache is not None:
+                    self.cache.put(
+                        chunk_key,
+                        {"rows": chunk_rows, "matched_by_parameter": used_fallback},
+                        MANIFEST_CACHE_TTL,
+                    )
+            matched_by_parameter = matched_by_parameter or used_fallback
+            for row in chunk_rows:
+                day_iso = str(row["datetime"])[:10]
+                if date.fromisoformat(day_iso) in skip:
+                    continue
+                daily_rows_by_day.setdefault(day_iso, row)
+
+        self.last_matched_by_parameter = matched_by_parameter
+        ordered = [daily_rows_by_day[day] for day in sorted(daily_rows_by_day)]
+        return ordered, bytes_downloaded, objects_downloaded
+
+    @staticmethod
+    def _daily_chunk_cache_key(
+        *,
+        chunk: list[ArchiveObject],
+        sensor_ids: set[int],
+        parameter_name: str,
+        start: datetime,
+        end: datetime,
+    ) -> str:
+        fingerprint = json.dumps(
+            {
+                "endpoint": "archive-daily-chunk-v1",
+                "objects": [[item.key, item.size] for item in chunk],
+                "sensor_ids": sorted(sensor_ids),
+                "parameter": parameter_name.casefold(),
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return "archive-daily-chunk:" + hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
+
+    def _compute_daily_chunk(
+        self,
+        *,
+        chunk: list[ArchiveObject],
+        sensor_ids: set[int],
+        parameter_name: str,
+        start: datetime,
+        end: datetime,
+    ) -> tuple[list[dict[str, Any]], int, int, bool]:
+        values_by_day: dict[date, list[float]] = {}
+        meta_by_day: dict[date, dict[str, Any]] = {}
+        bytes_downloaded = 0
+        objects_downloaded = 0
+        matched_by_parameter = False
+        for item in chunk:
             parsed_rows, size = self._read_rows(item.key)
             bytes_downloaded += size
             objects_downloaded += 1
@@ -433,13 +529,9 @@ class ArchiveClient:
             matched_by_parameter = matched_by_parameter or used_fallback
             for row in selected:
                 local_day = row["_local_date"]
-                if local_day in skip:
-                    continue
                 values_by_day.setdefault(local_day, []).append(row["value"])
                 meta_by_day.setdefault(local_day, row)
-
-        self.last_matched_by_parameter = matched_by_parameter
-        daily_rows: list[dict[str, Any]] = []
+        chunk_rows: list[dict[str, Any]] = []
         for measurement_day in sorted(values_by_day):
             values = values_by_day[measurement_day]
             sample = meta_by_day[measurement_day]
@@ -449,7 +541,7 @@ class ArchiveClient:
                 .isoformat()
                 .replace("+00:00", "Z")
             )
-            daily_rows.append(
+            chunk_rows.append(
                 {
                     "locationId": sample["locationId"],
                     "sensorsId": sample["sensorsId"],
@@ -463,4 +555,4 @@ class ArchiveClient:
                     "source": "openaq-s3-archive",
                 }
             )
-        return daily_rows, bytes_downloaded, objects_downloaded
+        return chunk_rows, bytes_downloaded, objects_downloaded, matched_by_parameter

@@ -464,7 +464,9 @@ def test_service_delegates_jobs_and_rejects_missing_resources(tmp_path: Path) ->
     service.jobs = SimpleNamespace(
         plan_query=lambda **kwargs: {"operation": "plan", **kwargs},
         run_query=lambda **kwargs: {"operation": "run", **kwargs},
+        cancel_query=lambda **kwargs: {"operation": "cancel", **kwargs},
         inspect_result=lambda **kwargs: {"operation": "inspect", **kwargs},
+        close=lambda: None,
     )
     assert (
         service.plan_query(
@@ -477,6 +479,7 @@ def test_service_delegates_jobs_and_rejects_missing_resources(tmp_path: Path) ->
         == "plan"
     )
     assert service.run_query(plan_id="x")["operation"] == "run"
+    assert service.cancel_query(plan_id="x")["operation"] == "cancel"
     assert service.inspect_result(result_id="x")["operation"] == "inspect"
 
     empty = ServiceAPI()

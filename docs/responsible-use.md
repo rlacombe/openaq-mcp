@@ -43,12 +43,15 @@ IDs.
 Interactive measurement responses contain at most 500 rows. File-backed jobs
 must first create a persistent plan. Planning resolves matching sensors, skips
 locations whose reported dates cannot overlap the requested interval, selects
-API and archive segments, and estimates work. Execution shares budgets across
-the whole job, lists S3 at year granularity, downloads each archive object once
-per location, writes rows incrementally to CSV while recording compact summary
-statistics, and records actual usage. Completed plans are idempotent: another
-`run_query` call returns the saved result, and `inspect_result` can return
-summary statistics plus a bounded preview of up to 200 CSV rows.
+API and archive segments, and estimates work. Execution shares budgets across the whole job, lists S3 at year granularity,
+processes archive manifests in 30-object checkpointed chunks (retaining completed
+chunks for resume if interrupted or cancelled while still counting them against
+job budgets), supports non-blocking background execution (`background=true`)
+and explicit cancellation (`cancel_query`), writes rows incrementally to CSV
+while recording compact summary statistics, and records actual usage. Completed
+plans are idempotent: another `run_query` call returns the saved result, and
+`inspect_result` can report live progress or return summary statistics plus a
+bounded preview of up to 200 CSV rows.
 
 ## Default safeguards
 
@@ -65,6 +68,7 @@ summary statistics plus a bounded preview of up to 200 CSV rows.
 | Uncached API requests per job | 50 |
 | Raw file-backed interval | 10 years |
 | Archive objects per job | 5,000 |
+| Archive checkpoint chunk size | 30 objects |
 | Archive per-object compressed / decompressed cap | 20 MiB / 100 MiB |
 | Archive compressed bytes per job | 1 GiB |
 | Configurable archive hard maximum | 5 GiB |

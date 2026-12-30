@@ -13,6 +13,7 @@ async def test_server_exposes_only_guarded_task_level_tools() -> None:
     assert [tool.name for tool in tools.tools] == [
         "plan_query",
         "run_query",
+        "cancel_query",
         "inspect_result",
         "find_locations",
         "get_latest",
@@ -27,10 +28,11 @@ async def test_server_exposes_only_guarded_task_level_tools() -> None:
     annotations = {tool.name: tool.annotations for tool in tools.tools}
     assert annotations["plan_query"].read_only_hint is False
     assert annotations["run_query"].read_only_hint is False
+    assert annotations["cancel_query"].read_only_hint is False
     assert all(
         annotation.read_only_hint
         for name, annotation in annotations.items()
-        if name not in {"plan_query", "run_query"}
+        if name not in {"plan_query", "run_query", "cancel_query"}
     )
 
 
@@ -67,6 +69,7 @@ class EchoService:
             },
         ),
         ("run_query", {"plan_id": "a" * 32}),
+        ("cancel_query", {"plan_id": "a" * 32}),
         ("inspect_result", {"result_id": "a" * 32}),
         ("find_locations", {"iso": "US"}),
         ("get_latest", {"location_id": 1}),

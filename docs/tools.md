@@ -76,12 +76,22 @@ uncached API requests are rejected before measurement retrieval.
 
 ### `run_query`
 
-Execute one saved plan under its shared API, archive-object, and byte budgets.
-The result is a CSV in the managed result directory. Repeating this tool for a
-completed plan returns the saved result.
+Execute or resume one saved plan under its shared API, archive-object, and byte
+budgets. The result is a CSV in the managed result directory. Pass
+`background=true` for long multi-year archive downloads and poll
+`inspect_result` for progress. Repeating this tool for a completed plan returns
+the saved result; calling it on a failed or cancelled plan resumes from
+completed archive chunk checkpoints without repeating S3 downloads.
+
+### `cancel_query`
+
+Request cancellation of a planned or running background query. Stops cleanly at
+the next chunk or API page boundary while preserving completed archive chunk
+checkpoints so `run_query` can resume later.
 
 ### `inspect_result`
 
-Read a saved plan or completed result by ID, including summary statistics for
-completed CSVs. Pass `sample_limit` (1 to 200) to preview completed CSV rows
-without repeating upstream work or exposing unrestricted filesystem access.
+Read a saved plan or completed result by ID, including live `progress` while
+running and summary statistics for completed CSVs. Pass `sample_limit` (1 to
+200) to preview completed CSV rows without repeating upstream work or exposing
+unrestricted filesystem access.

@@ -120,7 +120,8 @@ class OpenAQService:
         self.jobs = QueryJobs(api, archive, result_store)
 
     def close(self) -> None:
-        """Close API and archive network clients owned by the service."""
+        """Stop background jobs and close API and archive network clients."""
+        self.jobs.close()
         self.api.close()
         self.archive.close()
 
@@ -142,9 +143,13 @@ class OpenAQService:
             resolution=resolution,
         )
 
-    def run_query(self, *, plan_id: str) -> dict[str, Any]:
-        """Run a saved file-backed plan within its shared resource budgets."""
-        return self.jobs.run_query(plan_id=plan_id)
+    def run_query(self, *, plan_id: str, background: bool = False) -> dict[str, Any]:
+        """Run or resume a saved file-backed plan within its shared resource budgets."""
+        return self.jobs.run_query(plan_id=plan_id, background=background)
+
+    def cancel_query(self, *, plan_id: str) -> dict[str, Any]:
+        """Cancel a planned or running query while preserving completed S3 checkpoints."""
+        return self.jobs.cancel_query(plan_id=plan_id)
 
     def inspect_result(self, *, result_id: str, sample_limit: int = 0) -> dict[str, Any]:
         """Inspect persistent plan or result metadata without upstream access."""
